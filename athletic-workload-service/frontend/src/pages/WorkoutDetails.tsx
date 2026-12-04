@@ -1,18 +1,47 @@
 
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+
 import {
   Box,
+  Button,
   Heading,
   Text,
   SimpleGrid,
   Stack,
   HStack,
+  Spinner,
+  Badge,
 } from "@chakra-ui/react";
-import { ArrowLeft, HeartPulse, Mountain, Clock3, MapPinned } from "lucide-react";
+
+import {
+  ArrowLeft,
+  HeartPulse,
+  Mountain,
+  Clock3,
+  MapPinned,
+  Activity,
+  CalendarDays,
+  Gauge,
+  Timer,
+  ChevronDown,
+  ChevronUp,
+  ChartNoAxesCombined,
+} from "lucide-react";
 
 import { apiRequest } from "../lib/api";
+import { colors } from "../theme/colors";
+
 import RouteMap from "../components/RouteMap";
+import WorkoutCharts from "../components/WorkoutCharts";
+
+import { useDistanceUnit } from "../context/DistanceUnitContext";
+
+import {
+  formatDistance,
+  formatSpeed,
+  formatPace,
+} from "../utils/units";
 
 type Workout = {
   id: string;
@@ -36,140 +65,594 @@ type RecordPoint = {
   longitude: number | null;
 };
 
+const cardStyle = {
+  bg: colors.surface,
+  border: "1px solid",
+  borderColor: colors.border,
+  borderRadius: "xl",
+};
+
+function formatDuration(seconds: number | null) {
+  if (seconds == null) return "N/A";
+
+  const minutes = Math.round(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+
+  return hours > 0
+    ? `${hours}h ${minutes % 60}m`
+    : `${minutes} min`;
+}
+
+function formatWorkoutDate(value: string | null) {
+  if (!value) return "Unknown date";
+
+  const normalized = /(?:Z|[+-]\d{2}:\d{2})$/i.test(value)
+    ? value
+    : `${value}Z`;
+
+  const date = new Date(normalized);
+
+  if (Number.isNaN(date.getTime())) {
+    return "Unknown date";
+  }
+
+  return date.toLocaleDateString("en-US", {
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+function displayName(filename: string) {
+  return filename
+    .replace(/\.fit$/i, "")
+    .replace(/_/g, " ");
+}
+
+function formatSport(sport: string | null) {
+  return (sport || "Activity")
+    .replace(/_/g, " ")
+    .replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
 export default function WorkoutDetails() {
-  const { workoutId } = useParams<{ workoutId: string }>();
-  const [workout, setWorkout] = useState<Workout | null>(null);
-  const [records, setRecords] = useState<RecordPoint[]>([]);
+  const { workoutId } =
+    useParams<{ workoutId: string }>();
+
+  const { distanceUnit } = useDistanceUnit();
+
+  const [workout, setWorkout] =
+    useState<Workout | null>(null);
+
+  const [records, setRecords] =
+    useState<RecordPoint[]>([]);
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [recordsError, setRecordsError] = useState("");
 
+  const [showMoreStats, setShowMoreStats] =
+    useState(false);
+
+  const [showCharts, setShowCharts] =
+    useState(false);
+
+  // Retrieve workout information
   useEffect(() => {
-    if (!workoutId) return;
+    if (!workoutId) {
+      setError("Missing workout ID");
+      setLoading(false);
+      return;
+    }
 
     let active = true;
 
-    Promise.all([
-      apiRequest(`/workouts/${workoutId}`),
-      apiRequest(`/workouts/${workoutId}/records`),
-    ])
-      .then(([w, r]) => {
-        if (active) {
-          setWorkout(w);
-          setRecords(r.records);
+    setLoading(true);
+    setError("");
+    setRecordsError("");
+    setWorkout(null);
+    setRecords([]);
+
+    setShowMoreStats(false);
+    setShowCharts(false);
+
+    async function loadWorkout() {
+      try {
+        const [workoutResult, recordsResult] =
+          await Promise.allSettled([
+            apiRequest(`/workouts/${workoutId}`),
+            apiRequest(`/workouts/${workoutId}/records`),
+          ]);
+
+        if (!active) return;
+
+        if (workoutResult.status === "fulfilled") {
+          setWorkout(workoutResult.value);
+        } else {
+          setError(
+            workoutResult.reason instanceof Error
+              ? workoutResult.reason.message
+              : "Unable to load workout"
+          );
         }
-      })
-      .catch((err) => {
-        if (active) setError(err.message);
-      })
-      .finally(() => {
+
+        if (recordsResult.status === "fulfilled") {
+          setRecords(
+            recordsResult.value.records ?? []
+          );
+        } else {
+          setRecordsError(
+            "Unable to load detailed workout records."
+          );
+        }
+      } catch (err) {
+        if (active) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Unable to load workout"
+          );
+        }
+      } finally {
         if (active) setLoading(false);
-      });
+      }
+    }
+
+    void loadWorkout();
 
     return () => {
       active = false;
     };
   }, [workoutId]);
 
-  if (loading) return <Text>Loading workout...</Text>;
-  if (error) return <Text color="red.400">{error}</Text>;
-  if (!workout) return <Text>Workout not found.</Text>;
+  // Loading state
+  if (loading) {
+    return (
+      <HStack gap={3} color={colors.muted}>
+        <Spinner color={colors.orange} />
 
-  const stats = [
+        <Text>
+          Loading activity...
+        </Text>
+      </HStack>
+    );
+  }
+
+  // Error state
+  if (error || !workout) {
+    return (
+      <Stack gap={5}>
+        <Link to="/activities">
+          <HStack gap={2} color={colors.orange}>
+            <ArrowLeft size={17} />
+
+            <Text fontSize="sm">
+              Back to activities
+            </Text>
+          </HStack>
+        </Link>
+
+        <Box {...cardStyle} p={6}>
+          <Text color="#FCA5A5" role="alert">
+            {error || "Workout not found."}
+          </Text>
+        </Box>
+      </Stack>
+    );
+  }
+
+  // Calculate average speed in meters per second
+  const averageSpeed =
+    workout.distance_meters != null &&
+    workout.duration_seconds != null &&
+    workout.duration_seconds > 0
+      ? workout.distance_meters /
+        workout.duration_seconds
+      : null;
+
+  // Convert elevation to feet for miles,
+  // otherwise keep it in meters.
+  const elevationGain =
+    workout.total_ascent != null
+      ? distanceUnit === "mi"
+        ? `${(workout.total_ascent * 3.28084).toFixed(0)} ft`
+        : `${workout.total_ascent.toFixed(0)} m`
+      : "N/A";
+
+  // Check whether a GPS route is available
+  const hasGPS =
+    records.filter(
+      (record) =>
+        record.latitude != null &&
+        record.longitude != null &&
+        Number.isFinite(record.latitude) &&
+        Number.isFinite(record.longitude) &&
+        Math.abs(record.latitude) <= 90 &&
+        Math.abs(record.longitude) <= 180
+    ).length >= 2;
+
+  // Essential statistics shown by default
+  const primaryStats = [
     {
       label: "Distance",
-      value: workout.distance_meters != null
-        ? `${(workout.distance_meters / 1000).toFixed(2)} km`
-        : "N/A",
+      value: formatDistance(
+        workout.distance_meters,
+        distanceUnit
+      ),
       icon: MapPinned,
     },
     {
       label: "Duration",
-      value: workout.duration_seconds != null
-        ? `${Math.round(workout.duration_seconds / 60)} min`
-        : "N/A",
+      value: formatDuration(
+        workout.duration_seconds
+      ),
       icon: Clock3,
     },
     {
-      label: "Average HR",
-      value: workout.avg_heart_rate != null
-        ? `${workout.avg_heart_rate} BPM`
-        : "N/A",
+      label: "Average Heart Rate",
+      value:
+        workout.avg_heart_rate != null
+          ? `${workout.avg_heart_rate} BPM`
+          : "N/A",
       icon: HeartPulse,
     },
     {
       label: "Training Load",
-      value: workout.training_load != null
-        ? `${workout.training_load.toFixed(1)} AU`
-        : "N/A",
+      value:
+        workout.training_load != null
+          ? `${workout.training_load.toFixed(1)} AU`
+          : "N/A",
+      icon: Activity,
+    },
+  ];
+
+  // Additional statistics shown when expanded
+  const secondaryStats = [
+    {
+      label: "Average Pace",
+      value: formatPace(
+        averageSpeed,
+        distanceUnit
+      ),
+      icon: Timer,
+    },
+    {
+      label: "Average Speed",
+      value: formatSpeed(
+        averageSpeed,
+        distanceUnit
+      ),
+      icon: Gauge,
+    },
+    {
+      label: "Maximum Heart Rate",
+      value:
+        workout.max_heart_rate != null
+          ? `${workout.max_heart_rate} BPM`
+          : "N/A",
+      icon: HeartPulse,
+    },
+    {
+      label: "Elevation Gain",
+      value: elevationGain,
       icon: Mountain,
     },
   ];
 
   return (
-    <Stack gap={7}>
-      <Link to="/statistics">
-        <HStack color="#38bdf8" gap={2}>
+    <Stack
+      gap={6}
+      color={colors.white}
+      w="100%"
+      minW={0}
+    >
+      {/* Back navigation */}
+      <Link to="/activities">
+        <HStack gap={2} color={colors.orange}>
           <ArrowLeft size={17} />
-          <Text fontSize="sm">Back to workouts</Text>
+
+          <Text fontSize="sm">
+            Back to activities
+          </Text>
         </HStack>
       </Link>
 
+      {/* Activity heading */}
       <Box>
-        <Heading size="2xl" textTransform="capitalize">
-          {workout.sport ?? "Activity"}
-        </Heading>
-        <Text color="#94a3b8" mt={2}>{workout.filename}</Text>
-      </Box>
-
-      <SimpleGrid columns={{ base: 1, md: 4 }} gap={4}>
-        {stats.map(({ label, value, icon: Icon }) => (
-          <Box
-            key={label}
-            bg="#152033"
-            border="1px solid #29394f"
-            borderRadius="xl"
-            p={5}
+        <HStack gap={3} mb={3} flexWrap="wrap">
+          <Badge
+            colorPalette="orange"
+            variant="subtle"
           >
-            <HStack color="#94a3b8" mb={3}>
-              <Icon size={17} />
-              <Text fontSize="sm">{label}</Text>
-            </HStack>
-            <Heading size="lg">{value}</Heading>
-          </Box>
-        ))}
-      </SimpleGrid>
+            {formatSport(workout.sport)}
+          </Badge>
 
-      <Box
-        bg="#152033"
-        border="1px solid #29394f"
-        borderRadius="2xl"
-        overflow="hidden"
-      >
-        <Box p={5}>
-          <Heading size="md">GPS Activity Route</Heading>
-          <Text fontSize="sm" color="#94a3b8" mt={1}>
-            Recorded route from your Garmin FIT file
-          </Text>
-        </Box>
-        <RouteMap records={records} />
+          <HStack color={colors.muted} gap={2}>
+            <CalendarDays size={15} />
+
+            <Text fontSize="sm">
+              {formatWorkoutDate(
+                workout.start_time
+              )}
+            </Text>
+          </HStack>
+        </HStack>
+
+        <Heading
+          size="2xl"
+          textTransform="capitalize"
+          overflowWrap="anywhere"
+        >
+          {displayName(workout.filename)}
+        </Heading>
+
+        <Text
+          color={colors.muted}
+          fontSize="sm"
+          mt={2}
+        >
+          Garmin recorded activity
+        </Text>
       </Box>
 
-      <SimpleGrid columns={{ base: 1, md: 2 }} gap={4}>
-        <Box bg="#152033" p={6} borderRadius="xl">
-          <Heading size="md" mb={3}>Heart Rate</Heading>
-          <Text>Average: {workout.avg_heart_rate ?? "N/A"} BPM</Text>
-          <Text mt={2}>Maximum: {workout.max_heart_rate ?? "N/A"} BPM</Text>
-        </Box>
+      {/* Workout summary */}
+      <Box
+        {...cardStyle}
+        p={{ base: 5, md: 7 }}
+      >
+        <Heading size="md" mb={6}>
+          Workout Summary
+        </Heading>
 
-        <Box bg="#152033" p={6} borderRadius="xl">
-          <Heading size="md" mb={3}>Elevation Gain</Heading>
-          <Heading size="xl">
-            {workout.total_ascent != null
-              ? `${workout.total_ascent} m`
-              : "N/A"}
-          </Heading>
+        <SimpleGrid
+          columns={{ base: 2, lg: 4 }}
+          gap={{ base: 5, md: 7 }}
+        >
+          {primaryStats.map(
+            ({ label, value, icon: Icon }) => (
+              <Box key={label} minW={0}>
+                <HStack
+                  gap={2}
+                  color={colors.muted}
+                  mb={2}
+                >
+                  <Icon
+                    size={17}
+                    color={colors.orange}
+                  />
+
+                  <Text fontSize="sm">
+                    {label}
+                  </Text>
+                </HStack>
+
+                <Heading
+                  size="xl"
+                  overflowWrap="anywhere"
+                >
+                  {value}
+                </Heading>
+              </Box>
+            )
+          )}
+        </SimpleGrid>
+
+        {/* Expand additional statistics */}
+        <Box
+          mt={6}
+          pt={4}
+          borderTop="1px solid"
+          borderColor={colors.border}
+        >
+          <Button
+            type="button"
+            variant="ghost"
+            color={colors.orange}
+            w="100%"
+            justifyContent="space-between"
+            px={0}
+            aria-expanded={showMoreStats}
+            aria-controls="additional-workout-stats"
+            _hover={{
+              bg: "transparent",
+              color: colors.orangeHover,
+            }}
+            onClick={() =>
+              setShowMoreStats((previous) => !previous)
+            }
+          >
+            {showMoreStats
+              ? "Hide additional statistics"
+              : "View additional statistics"}
+
+            {showMoreStats ? (
+              <ChevronUp size={18} />
+            ) : (
+              <ChevronDown size={18} />
+            )}
+          </Button>
+
+          {showMoreStats && (
+            <Box id="additional-workout-stats">
+              <SimpleGrid
+                columns={{ base: 2, lg: 4 }}
+                gap={6}
+                mt={5}
+                pb={2}
+              >
+                {secondaryStats.map(
+                  ({ label, value, icon: Icon }) => (
+                    <Box key={label} minW={0}>
+                      <HStack
+                        gap={2}
+                        color={colors.muted}
+                        mb={2}
+                      >
+                        <Icon
+                          size={16}
+                          color={colors.orange}
+                        />
+
+                        <Text fontSize="sm">
+                          {label}
+                        </Text>
+                      </HStack>
+
+                      <Heading
+                        size="lg"
+                        overflowWrap="anywhere"
+                      >
+                        {value}
+                      </Heading>
+                    </Box>
+                  )
+                )}
+              </SimpleGrid>
+
+              <Text
+                color={colors.muted}
+                fontSize="xs"
+                mt={5}
+              >
+                Average speed and pace are calculated
+                using total distance and recorded
+                workout duration.
+              </Text>
+            </Box>
+          )}
         </Box>
-      </SimpleGrid>
+      </Box>
+
+      {/* GPS route */}
+      {hasGPS && (
+        <Box
+          {...cardStyle}
+          overflow="hidden"
+        >
+          <Box p={5}>
+            <HStack gap={2}>
+              <MapPinned
+                size={20}
+                color={colors.orange}
+              />
+
+              <Heading size="md">
+                Activity Route
+              </Heading>
+            </HStack>
+          </Box>
+
+          <RouteMap records={records} />
+        </Box>
+      )}
+
+      {/* No GPS route available */}
+      {!hasGPS && !recordsError && (
+        <HStack
+          gap={2}
+          color={colors.muted}
+          px={1}
+        >
+          <MapPinned size={16} />
+
+          <Text fontSize="sm">
+            No GPS route recorded for this activity.
+          </Text>
+        </HStack>
+      )}
+
+      {/* Detailed records error */}
+      {recordsError && (
+        <Text
+          color="#FBBF24"
+          fontSize="sm"
+          role="alert"
+        >
+          {recordsError}
+        </Text>
+      )}
+
+      {/* Expandable detailed analytics */}
+      {records.length > 0 && (
+        <Box {...cardStyle}>
+          <Button
+            type="button"
+            variant="ghost"
+            w="100%"
+            h="auto"
+            p={{ base: 4, md: 6 }}
+            color={colors.white}
+            justifyContent="space-between"
+            whiteSpace="normal"
+            aria-expanded={showCharts}
+            aria-controls="detailed-workout-charts"
+            _hover={{
+              bg: colors.surfaceHover,
+            }}
+            onClick={() =>
+              setShowCharts((previous) => !previous)
+            }
+          >
+            <HStack gap={3} textAlign="left">
+              <Box color={colors.orange}>
+                <ChartNoAxesCombined size={23} />
+              </Box>
+
+              <Box>
+                <Text fontWeight="semibold">
+                  Detailed Analytics
+                </Text>
+
+                <Text
+                  fontSize="sm"
+                  fontWeight="normal"
+                  color={colors.muted}
+                  mt={1}
+                >
+                  Heart rate, speed and elevation
+                </Text>
+              </Box>
+            </HStack>
+
+            {showCharts ? (
+              <ChevronUp
+                size={20}
+                color={colors.muted}
+              />
+            ) : (
+              <ChevronDown
+                size={20}
+                color={colors.muted}
+              />
+            )}
+          </Button>
+        </Box>
+      )}
+
+      {/* Only render charts when expanded */}
+      {showCharts && records.length > 0 && (
+        <Box id="detailed-workout-charts" minW={0}>
+          <WorkoutCharts records={records} />
+        </Box>
+      )}
+
+      {!recordsError && records.length === 0 && (
+        <Text color={colors.muted} fontSize="sm">
+          No detailed sensor records are available
+          for this activity.
+        </Text>
+      )}
+
+      {/* Training load information */}
+      <Text
+        color={colors.muted}
+        fontSize="xs"
+        lineHeight="1.7"
+      >
+        Training load is calculated from recorded
+        heart-rate data using your athlete profile.
+        AU represents arbitrary units of training load.
+      </Text>
     </Stack>
   );
 }

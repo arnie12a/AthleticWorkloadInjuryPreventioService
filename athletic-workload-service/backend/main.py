@@ -48,6 +48,12 @@ from job_service import get_job_file
 
 from fastapi.middleware.cors import CORSMiddleware
 
+from injury_routes import router as injury_router
+
+from datetime import date, datetime, time, timedelta
+
+from services.workload_alert import calculate_workload_alert
+
 Base.metadata.create_all(bind=engine)
 
 app = FastAPI(
@@ -55,6 +61,8 @@ app = FastAPI(
     description="Garmin FIT-based workload analysis",
     version="1.0.0"
 )
+
+app.include_router(injury_router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -113,6 +121,48 @@ def workout_to_dict(workout):
         "calories": workout.calories,
         "training_load": workout.training_load
     }
+
+
+def recalculate_athlete_workloads(
+    db: Session,
+    user_id: UUID,
+    max_hr: int
+):
+    workouts = db.query(WorkoutDB).filter(
+        WorkoutDB.user_id == user_id
+    ).all()
+
+    updated = 0
+    skipped = 0
+
+    for workout in workouts:
+        records = db.query(WorkoutRecordDB).filter(
+            WorkoutRecordDB.workout_id == workout.id
+        ).order_by(
+            WorkoutRecordDB.timestamp
+        ).all()
+
+        result = calculate_hr_load(
+            records,
+            max_hr=max_hr
+        )
+
+        if result["covered_minutes"] == 0:
+            workout.training_load = None
+            skipped += 1
+            continue
+
+        workout.training_load = result["training_load"]
+        updated += 1
+
+    db.commit()
+    invalidate_workload_cache(user_id)
+
+    return {
+        "updated_workouts": updated,
+        "skipped_workouts": skipped
+    }
+
 
 
 @app.get("/")
@@ -450,6 +500,60 @@ async def calculate_workout_load(
     }
 
 
+
+@app.get("/analytics/workload-alert")
+def get_workload_alert(
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user)
+):
+    user_id = UUID(str(current_user["id"]))
+
+    # Workout timestamps are stored as UTC-naive
+    # values by the current FIT parsing workflow.
+    today = datetime.utcnow().date()
+
+    baseline_start = today - timedelta(days=34)
+    window_end = today + timedelta(days=1)
+
+    # Determine whether the athlete has at least
+    # 35 calendar days of recorded history.
+    earliest_workout = (
+        db.query(WorkoutDB.start_time)
+        .filter(
+            WorkoutDB.user_id == user_id,
+            WorkoutDB.start_time.isnot(None)
+        )
+        .order_by(WorkoutDB.start_time.asc())
+        .first()
+    )
+
+    has_enough_history = (
+        earliest_workout is not None
+        and earliest_workout[0].date() <= baseline_start
+    )
+
+    # Retrieve workouts for the 35-day window.
+    workouts = (
+        db.query(WorkoutDB)
+        .filter(
+            WorkoutDB.user_id == user_id,
+            WorkoutDB.start_time >= datetime.combine(
+                baseline_start, time.min
+            ),
+            WorkoutDB.start_time < datetime.combine(
+                window_end, time.min
+            )
+        )
+        .all()
+    )
+
+    return calculate_workload_alert(
+        workouts=workouts,
+        today=today,
+        has_enough_history=has_enough_history
+    )
+
+
 @app.get("/analytics/trends")
 async def get_training_trends(
     db: Session = Depends(get_db),
@@ -522,25 +626,27 @@ async def get_athlete_profile(
     return {
         "user_id": str(user_id),
         "max_heart_rate": (
-            profile.max_heart_rate
-            if profile else None
+            profile.max_heart_rate if profile else None
         ),
         "resting_heart_rate": (
-            profile.resting_heart_rate
-            if profile else None
+            profile.resting_heart_rate if profile else None
         ),
-        "max_observed_heart_rate": max_observed_hr
+        "distance_unit": (
+            profile.distance_unit if profile else "mi"
+        ),
+        "max_observed_heart_rate": max_observed_hr,
     }
 
 
 
+
 @app.patch("/users/me/profile")
-async def update_athlete_profile(
+def update_athlete_profile(
     updates: AthleteProfileUpdate,
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user)
 ):
-    user_id = current_user["id"]
+    user_id = UUID(str(current_user["id"]))
 
     profile = db.get(
         AthleteProfileDB,
@@ -548,14 +654,22 @@ async def update_athlete_profile(
     )
 
     if profile is None:
-        profile = AthleteProfileDB(
-            user_id=user_id
-        )
+        profile = AthleteProfileDB(user_id=user_id)
         db.add(profile)
 
     update_data = updates.model_dump(
         exclude_unset=True
     )
+
+
+    if (
+        "distance_unit" in update_data
+        and update_data["distance_unit"] is None
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Distance unit must be 'mi' or 'km'"
+        )
 
     new_max = update_data.get(
         "max_heart_rate",
@@ -569,6 +683,15 @@ async def update_athlete_profile(
 
     if (
         new_max is not None
+        and not 100 <= new_max <= 230
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Maximum HR must be between 100 and 230"
+        )
+
+    if (
+        new_max is not None
         and new_rest is not None
         and new_rest >= new_max
     ):
@@ -578,33 +701,53 @@ async def update_athlete_profile(
         )
 
     max_hr_changed = (
-        "max_heart_rate" in update_data
-        and new_max != profile.max_heart_rate
+        new_max != profile.max_heart_rate
     )
 
     for field, value in update_data.items():
         setattr(profile, field, value)
 
-    # Existing workload values were calculated with
-    # an older HR setting and should be recalculated.
-    if max_hr_changed:
-        db.query(WorkoutDB).filter(
-            WorkoutDB.user_id == user_id
-        ).update(
-            {WorkoutDB.training_load: None},
-            synchronize_session=False
-        )
+    recalculation = None
 
-    db.commit()
-    invalidate_workload_cache(current_user["id"])
+    try:
+        if max_hr_changed and new_max is not None:
+            recalculation = recalculate_athlete_workloads(
+                db=db,
+                user_id=user_id,
+                max_hr=new_max
+            )
+
+        elif max_hr_changed:
+            # Cannot calculate HR-based load without max HR.
+            db.query(WorkoutDB).filter(
+                WorkoutDB.user_id == user_id
+            ).update(
+                {WorkoutDB.training_load: None},
+                synchronize_session=False
+            )
+
+        db.commit()
+
+    except Exception:
+        db.rollback()
+        raise
+
     db.refresh(profile)
+
+    # Clear cached workload statistics
+    invalidate_workload_cache(user_id)
 
     return {
         "message": "Profile updated successfully",
         "user_id": str(profile.user_id),
         "max_heart_rate": profile.max_heart_rate,
         "resting_heart_rate": profile.resting_heart_rate,
-        "workloads_need_recalculation": max_hr_changed
+        "workloads_recalculated": (
+            recalculation is not None
+        ),
+        "recalculation": recalculation,
+        "workloads_need_recalculation": False,
+        "distance_unit": profile.distance_unit,
     }
 
 

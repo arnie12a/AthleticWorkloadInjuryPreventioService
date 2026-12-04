@@ -1,5 +1,6 @@
 
 from pydantic import BaseModel, Field, model_validator
+from typing import Literal
 
 
 class AthleteProfileUpdate(BaseModel):
@@ -14,6 +15,9 @@ class AthleteProfileUpdate(BaseModel):
         ge=30,
         le=120
     )
+
+    distance_unit: Literal["mi", "km"] | None = None
+
 
     @model_validator(mode="after")
     def validate_profile(self):

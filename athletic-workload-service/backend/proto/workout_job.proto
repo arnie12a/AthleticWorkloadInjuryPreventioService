@@ -1,0 +1,7 @@
+syntax = "proto3";
+
+package athletic_workload;
+
+message WorkoutProcessingJob {
+  string job_id = 1;
+}

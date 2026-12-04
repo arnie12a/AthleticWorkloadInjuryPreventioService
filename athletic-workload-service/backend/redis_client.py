@@ -26,3 +26,10 @@ redis_client = redis.Redis.from_url(
     health_check_interval=30
 )
 
+binary_redis_client = redis.Redis.from_url(
+    REDIS_URL,
+    decode_responses=False,
+    socket_connect_timeout=5,
+    socket_timeout=10,
+    health_check_interval=30,
+)

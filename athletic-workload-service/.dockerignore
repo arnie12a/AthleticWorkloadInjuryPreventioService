@@ -1,0 +1,35 @@
+# Secrets and local environment files
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+
+# Version control
+.git
+.gitignore
+
+# Python environments, caches, and test artifacts
+**/venv/
+**/.venv/
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
+**/.coverage
+
+# Frontend dependencies and generated output (frontend runs locally)
+frontend/node_modules/
+frontend/dist/
+
+# Local uploads and personal Garmin FIT fixtures
+backend/uploads/
+**/*.fit
+**/*.FIT
+
+# Local databases and editor/OS artifacts
+**/*.db
+**/*.sqlite
+**/*.sqlite3
+.DS_Store

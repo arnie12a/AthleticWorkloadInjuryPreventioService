@@ -77,7 +77,7 @@ export default function RouteMap({ records }: Props) {
         <Polyline
           positions={positions}
           pathOptions={{
-            color: "#38bdf8",
+            color: "#FC4C02",
             weight: 4,
           }}
         />

@@ -1,5 +1,13 @@
 
 import { useEffect, useRef, useState } from "react";
+
+import type {
+  ChangeEvent,
+  DragEvent,
+} from "react";
+
+import { Link } from "react-router-dom";
+
 import {
   Box,
   Button,
@@ -7,16 +15,31 @@ import {
   Text,
   Stack,
   Input,
-  Badge,
   HStack,
+  Field,
+  Spinner,
 } from "@chakra-ui/react";
-import { UploadCloud, CheckCircle2 } from "lucide-react";
+
+import {
+  UploadCloud,
+  CheckCircle2,
+  FileText,
+  AlertCircle,
+  ArrowRight,
+  X,
+} from "lucide-react";
+
 import { apiRequest } from "../lib/api";
+import { colors } from "../theme/colors";
 
 type Job = {
   job_id: string;
   filename: string;
-  status: "pending" | "processing" | "completed" | "failed";
+  status:
+    | "pending"
+    | "processing"
+    | "completed"
+    | "failed";
   error_message: string | null;
   workout_id: string | null;
 };
@@ -25,155 +48,834 @@ type Props = {
   onComplete?: () => void;
 };
 
-export default function Upload({ onComplete }: Props) {
-  const [file, setFile] = useState<File | null>(null);
-  const [job, setJob] = useState<Job | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+const cardStyle = {
+  bg: colors.surface,
+  border: "1px solid",
+  borderColor: colors.border,
+  borderRadius: "xl",
+};
 
-  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
+function formatFilename(name: string) {
+  const cleaned = name
+    .trim()
+    .toLowerCase()
+    .replace(/\.fit$/i, "")
+    .replace(/\s+/g, "_")
+    .replace(/[^a-z0-9_-]/g, "")
+    .replace(/_+/g, "_")
+    .replace(/^[_-]+|[_-]+$/g, "");
 
-  useEffect(() => {
-    return () => {
-      if (timer.current) clearInterval(timer.current);
-    };
-  }, []);
+  return cleaned
+    ? `${cleaned}.fit`
+    : "";
+}
+
+function formatFileSize(bytes: number) {
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export default function Upload({
+  onComplete,
+}: Props) {
+  const [file, setFile] =
+    useState<File | null>(null);
+
+  const [activityName, setActivityName] =
+    useState("");
+
+  const [job, setJob] =
+    useState<Job | null>(null);
+
+  const [loading, setLoading] =
+    useState(false);
+
+  const [error, setError] =
+    useState("");
+
+  const [isDragging, setIsDragging] =
+    useState(false);
+
+  const [statusCheckFailed, setStatusCheckFailed] =
+    useState(false);
+
+  const fileInputRef =
+    useRef<HTMLInputElement | null>(null);
+
+  const timer = useRef<
+    ReturnType<typeof setTimeout> | null
+  >(null);
+
+  const mounted = useRef(true);
+
+  const formattedFilename =
+    formatFilename(activityName);
 
   function stopPolling() {
-    if (timer.current) {
-      clearInterval(timer.current);
+    if (timer.current !== null) {
+      clearTimeout(timer.current);
       timer.current = null;
     }
   }
 
+  useEffect(() => {
+    mounted.current = true;
+
+    return () => {
+      mounted.current = false;
+      stopPolling();
+    };
+  }, []);
+
+  // Validate and select a FIT file
+  function selectFile(selected: File | null) {
+    if (loading) return;
+
+    setError("");
+    setJob(null);
+    setStatusCheckFailed(false);
+
+    if (!selected) {
+      setFile(null);
+      setActivityName("");
+      return;
+    }
+
+    if (
+      !selected.name
+        .toLowerCase()
+        .endsWith(".fit")
+    ) {
+      setError(
+        "Please select a Garmin .fit file."
+      );
+
+      setFile(null);
+      setActivityName("");
+
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+
+      return;
+    }
+
+    if (selected.size === 0) {
+      setError("The selected file is empty.");
+      setFile(null);
+      setActivityName("");
+      return;
+    }
+
+    setFile(selected);
+
+    setActivityName(
+      selected.name
+        .replace(/\.fit$/i, "")
+        .replace(/_/g, " ")
+    );
+  }
+
+  // Standard file selection
+  function handleFileChange(
+    e: ChangeEvent<HTMLInputElement>
+  ) {
+    selectFile(
+      e.target.files?.[0] ?? null
+    );
+  }
+
+  // Drag-and-drop selection
+  function handleDragOver(
+    e: DragEvent<HTMLDivElement>
+  ) {
+    e.preventDefault();
+
+    if (!loading) {
+      setIsDragging(true);
+    }
+  }
+
+  function handleDragLeave(
+    e: DragEvent<HTMLDivElement>
+  ) {
+    e.preventDefault();
+    setIsDragging(false);
+  }
+
+  function handleDrop(
+    e: DragEvent<HTMLDivElement>
+  ) {
+    e.preventDefault();
+    setIsDragging(false);
+
+    if (loading) return;
+
+    const selected =
+      e.dataTransfer.files?.[0] ?? null;
+
+    selectFile(selected);
+  }
+
+  // Reset upload form
+  function resetUpload() {
+    stopPolling();
+
+    setFile(null);
+    setActivityName("");
+    setJob(null);
+    setError("");
+    setLoading(false);
+    setIsDragging(false);
+    setStatusCheckFailed(false);
+
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+  }
+
+  // Poll the existing background job
+  async function pollJob(jobId: string) {
+    if (!mounted.current) return;
+
+    try {
+      const result: Job =
+        await apiRequest(
+          `/jobs/${jobId}`
+        );
+
+      if (!mounted.current) return;
+
+      setJob(result);
+      setStatusCheckFailed(false);
+
+      if (result.status === "completed") {
+        stopPolling();
+        setLoading(false);
+
+        onComplete?.();
+        return;
+      }
+
+      if (result.status === "failed") {
+        stopPolling();
+        setLoading(false);
+        return;
+      }
+
+      // Schedule the next request only after
+      // the current request has finished.
+      timer.current = setTimeout(() => {
+        void pollJob(jobId);
+      }, 2000);
+    } catch (err) {
+      if (!mounted.current) return;
+
+      stopPolling();
+      setLoading(false);
+      setStatusCheckFailed(true);
+
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Unable to check processing status."
+      );
+    }
+  }
+
+  // Resume checking without uploading again
+  function resumePolling() {
+    if (!job || loading) return;
+
+    setError("");
+    setStatusCheckFailed(false);
+    setLoading(true);
+
+    void pollJob(job.job_id);
+  }
+
+  // Submit FIT file to FastAPI
   async function upload() {
-    if (!file) return;
+    if (
+      !file ||
+      !formattedFilename ||
+      loading
+    ) {
+      return;
+    }
+
+    if (
+      !file.name
+        .toLowerCase()
+        .endsWith(".fit")
+    ) {
+      setError(
+        "Please select a .fit file."
+      );
+      return;
+    }
 
     stopPolling();
+
     setLoading(true);
     setError("");
     setJob(null);
-
-    const form = new FormData();
-    form.append("file", file);
+    setStatusCheckFailed(false);
 
     try {
-      const response = await apiRequest("/workouts/upload-async", {
-        method: "POST",
-        body: form,
-      });
+      const renamedFile = new File(
+        [file],
+        formattedFilename,
+        {
+          type:
+            file.type ||
+            "application/octet-stream",
+
+          lastModified:
+            file.lastModified,
+        }
+      );
+
+      const form = new FormData();
+
+      form.append("file", renamedFile);
+
+      const response = await apiRequest(
+        "/workouts/upload-async",
+        {
+          method: "POST",
+          body: form,
+        }
+      );
+
+      if (!mounted.current) return;
+
+      if (!response.job_id) {
+        throw new Error(
+          "The server did not return a processing job ID."
+        );
+      }
 
       setJob({
         job_id: response.job_id,
-        filename: file.name,
+        filename: formattedFilename,
         status: "pending",
         error_message: null,
         workout_id: null,
       });
 
-      timer.current = setInterval(async () => {
-        try {
-          const result: Job = await apiRequest(
-            `/jobs/${response.job_id}`
-          );
-
-          setJob(result);
-
-          if (result.status === "completed" || result.status === "failed") {
-            stopPolling();
-            setLoading(false);
-            if (result.status === "completed") onComplete?.();
-          }
-        } catch (err) {
-          stopPolling();
-          setLoading(false);
-          setError(err instanceof Error ? err.message : "Status check failed");
-        }
-      }, 2000);
+      // Start checking immediately
+      void pollJob(response.job_id);
     } catch (err) {
+      if (!mounted.current) return;
+
+      stopPolling();
       setLoading(false);
-      setError(err instanceof Error ? err.message : "Upload failed");
+
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Upload failed."
+      );
     }
   }
 
+  const completed =
+    job?.status === "completed";
+
+  const failed =
+    job?.status === "failed";
+
+  const hasPendingJob =
+    job?.status === "pending" ||
+    job?.status === "processing";
+
+  const canEdit =
+    !loading &&
+    !completed &&
+    !hasPendingJob;
+
+  const canUpload =
+    file != null &&
+    formattedFilename !== "" &&
+    canEdit;
+
   return (
-    <Stack gap={6}>
+    <Stack
+      gap={6}
+      color={colors.white}
+      w="100%"
+      minW={0}
+    >
+      {/* Page heading */}
       <Box>
-        <Heading size="2xl">Upload Activity</Heading>
-        <Text color="#94a3b8" mt={2}>
-          Upload Garmin FIT files to analyze your training.
+        <Heading size="2xl">
+          Upload Activity
+        </Heading>
+
+        <Text
+          color={colors.muted}
+          mt={2}
+        >
+          Import an activity from your Garmin device.
         </Text>
       </Box>
 
+      {/* Upload card */}
       <Box
-        bg="#152033"
-        border="1px solid #29394f"
-        borderRadius="2xl"
-        p={8}
-        maxW="750px"
+        {...cardStyle}
+        w="100%"
+        maxW="720px"
+        mx="auto"
+        p={{ base: 5, md: 7 }}
       >
-        <Stack gap={5}>
-          <HStack gap={3}>
-            <UploadCloud color="#38bdf8" size={26} />
-            <Heading size="md">Garmin FIT Upload</Heading>
-          </HStack>
+        <Stack gap={6}>
 
-          <Text color="#94a3b8">
-            Your file will be processed asynchronously by the background worker.
-          </Text>
-
-          <Input
+          {/* Hidden native file input */}
+          <input
+            ref={fileInputRef}
             type="file"
             accept=".fit"
-            p={2}
-            disabled={loading}
-            onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+            disabled={!canEdit}
+            onChange={handleFileChange}
+            style={{ display: "none" }}
           />
 
-          <Button
-            colorPalette="blue"
-            alignSelf="flex-start"
-            disabled={!file || loading}
-            onClick={upload}
-          >
-            {loading ? "Processing..." : "Upload FIT File"}
-          </Button>
+          {/* Drag-and-drop upload area */}
+          {!file && (
+            <Box
+              border="2px dashed"
+              borderColor={
+                isDragging
+                  ? colors.orange
+                  : colors.border
+              }
+              bg={
+                isDragging
+                  ? "rgba(252,76,2,0.08)"
+                  : colors.background
+              }
+              borderRadius="xl"
+              p={{ base: 7, md: 10 }}
+              textAlign="center"
+              cursor="pointer"
+              transition="all 0.2s"
+              role="button"
+              tabIndex={0}
+              aria-label="Select a Garmin FIT file"
+              _hover={{
+                borderColor: colors.orange,
+              }}
+              _focusVisible={{
+                outline: "2px solid",
+                outlineColor: colors.orange,
+              }}
+              onClick={() =>
+                fileInputRef.current?.click()
+              }
+              onKeyDown={(e) => {
+                if (
+                  e.key === "Enter" ||
+                  e.key === " "
+                ) {
+                  e.preventDefault();
 
-          {job && (
-            <Box bg="#0b1220" p={5} borderRadius="xl">
-              <HStack justify="space-between" mb={3}>
-                <Text fontWeight="medium">{job.filename}</Text>
-                <Badge
-                  colorPalette={
-                    job.status === "completed"
-                      ? "green"
-                      : job.status === "failed"
-                      ? "red"
-                      : "blue"
-                  }
+                  fileInputRef.current?.click();
+                }
+              }}
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
+            >
+              <Stack
+                gap={3}
+                align="center"
+              >
+                <Box
+                  p={4}
+                  borderRadius="full"
+                  bg="rgba(252,76,2,0.12)"
+                  color={colors.orange}
                 >
-                  {job.status}
-                </Badge>
-              </HStack>
+                  <UploadCloud size={34} />
+                </Box>
 
-              {job.status === "completed" && (
-                <HStack color="green.400">
-                  <CheckCircle2 size={18} />
-                  <Text>Workout processed successfully.</Text>
-                </HStack>
-              )}
+                <Heading size="md">
+                  Drag and drop your FIT file
+                </Heading>
 
-              {job.status === "failed" && (
-                <Text color="red.400">
-                  {job.error_message ?? "Processing failed"}
+                <Text
+                  fontSize="sm"
+                  color={colors.muted}
+                >
+                  or click to browse files
                 </Text>
-              )}
+
+                <Text
+                  fontSize="xs"
+                  color={colors.muted}
+                >
+                  Garmin .fit files only
+                </Text>
+              </Stack>
             </Box>
           )}
 
-          {error && <Text color="red.400">{error}</Text>}
+          {/* Selected file */}
+          {file && (
+            <Box
+              bg={colors.background}
+              border="1px solid"
+              borderColor={colors.border}
+              borderRadius="lg"
+              p={4}
+            >
+              <HStack gap={3}>
+                <Box
+                  p={3}
+                  bg="rgba(252,76,2,0.12)"
+                  color={colors.orange}
+                  borderRadius="lg"
+                  flexShrink={0}
+                >
+                  <FileText size={23} />
+                </Box>
+
+                <Box flex="1" minW={0}>
+                  <Text
+                    fontWeight="semibold"
+                    fontSize="sm"
+                    overflowWrap="anywhere"
+                  >
+                    {file.name}
+                  </Text>
+
+                  <Text
+                    fontSize="xs"
+                    color={colors.muted}
+                    mt={1}
+                  >
+                    {formatFileSize(file.size)}
+                    {" · "}
+                    Garmin FIT file
+                  </Text>
+                </Box>
+
+                {canEdit && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    color={colors.muted}
+                    aria-label="Remove selected file"
+                    _hover={{
+                      bg: colors.surfaceHover,
+                      color: colors.white,
+                    }}
+                    onClick={resetUpload}
+                  >
+                    <X size={19} />
+                  </Button>
+                )}
+
+                {completed && (
+                  <CheckCircle2
+                    size={22}
+                    color="#86EFAC"
+                  />
+                )}
+              </HStack>
+            </Box>
+          )}
+
+          {/* Activity name */}
+          <Field.Root required>
+            <Field.Label color={colors.white}>
+              Activity Name
+            </Field.Label>
+
+            <Input
+              value={activityName}
+              onChange={(e) => {
+                setActivityName(e.target.value);
+                setError("");
+              }}
+              placeholder="e.g. Morning Run"
+              bg={colors.background}
+              borderColor={colors.border}
+              color={colors.white}
+              disabled={!canEdit}
+              _focusVisible={{
+                borderColor: colors.orange,
+              }}
+            />
+
+            <Field.HelperText
+              color={colors.muted}
+            >
+              Give your activity a recognizable name.
+            </Field.HelperText>
+          </Field.Root>
+
+          {/* Upload button */}
+          {!completed &&
+            !loading &&
+            !hasPendingJob && (
+              <Button
+                type="button"
+                w="100%"
+                size="lg"
+                bg={colors.orange}
+                color={colors.white}
+                _hover={{
+                  bg: colors.orangeHover,
+                }}
+                disabled={!canUpload}
+                onClick={() => void upload()}
+              >
+                <UploadCloud size={19} />
+
+                {failed
+                  ? "Retry Upload"
+                  : "Upload Activity"}
+              </Button>
+            )}
+
+          {/* Processing status */}
+          {loading && (
+            <Box
+              bg={colors.background}
+              border="1px solid"
+              borderColor={colors.border}
+              borderRadius="lg"
+              p={5}
+            >
+              <HStack
+                gap={3}
+                align="start"
+              >
+                <Spinner
+                  size="md"
+                  color={colors.orange}
+                  mt={1}
+                />
+
+                <Box flex="1">
+                  <Text fontWeight="semibold">
+                    {!job
+                      ? "Uploading activity..."
+                      : job.status === "pending"
+                        ? "Waiting for processing..."
+                        : "Analyzing your workout..."}
+                  </Text>
+
+                  <Text
+                    fontSize="sm"
+                    color={colors.muted}
+                    mt={2}
+                  >
+                    {!job
+                      ? "Sending your FIT file to the server."
+                      : job.status === "pending"
+                        ? "Your activity is in the processing queue."
+                        : "Extracting workout data and calculating training load."}
+                  </Text>
+                </Box>
+              </HStack>
+            </Box>
+          )}
+
+          {/* Completed upload */}
+          {completed && (
+            <Stack gap={4}>
+              <Box
+                bg="rgba(34,197,94,0.10)"
+                border="1px solid"
+                borderColor="rgba(34,197,94,0.30)"
+                borderRadius="lg"
+                p={5}
+              >
+                <HStack
+                  gap={3}
+                  align="start"
+                >
+                  <CheckCircle2
+                    size={23}
+                    color="#86EFAC"
+                  />
+
+                  <Box flex="1">
+                    <Text
+                      fontWeight="semibold"
+                      color="#86EFAC"
+                    >
+                      Activity uploaded successfully
+                    </Text>
+
+                    <Text
+                      color={colors.muted}
+                      fontSize="sm"
+                      mt={2}
+                    >
+                      Your workout has been processed
+                      and is ready to view.
+                    </Text>
+                  </Box>
+                </HStack>
+              </Box>
+
+              <Button
+                asChild
+                w="100%"
+                size="lg"
+                bg={colors.orange}
+                color={colors.white}
+                _hover={{
+                  bg: colors.orangeHover,
+                }}
+              >
+                <Link
+                  to={
+                    job.workout_id
+                      ? `/workouts/${job.workout_id}`
+                      : "/activities"
+                  }
+                >
+                  View Activity
+                  <ArrowRight size={18} />
+                </Link>
+              </Button>
+
+              <Button
+                type="button"
+                w="100%"
+                variant="outline"
+                borderColor={colors.border}
+                color={colors.white}
+                _hover={{
+                  bg: colors.surfaceHover,
+                }}
+                onClick={resetUpload}
+              >
+                Upload Another Activity
+              </Button>
+            </Stack>
+          )}
+
+          {/* Failed processing */}
+          {failed && (
+            <Box
+              bg="rgba(239,68,68,0.10)"
+              border="1px solid"
+              borderColor="rgba(239,68,68,0.30)"
+              borderRadius="lg"
+              p={4}
+              role="alert"
+            >
+              <HStack
+                gap={3}
+                align="start"
+              >
+                <AlertCircle
+                  size={21}
+                  color="#FCA5A5"
+                />
+
+                <Box flex="1">
+                  <Text
+                    color="#FCA5A5"
+                    fontWeight="semibold"
+                  >
+                    Processing failed
+                  </Text>
+
+                  <Text
+                    color={colors.muted}
+                    fontSize="sm"
+                    mt={1}
+                  >
+                    {job.error_message ||
+                      "Unable to process this FIT file."}
+                  </Text>
+                </Box>
+              </HStack>
+            </Box>
+          )}
+
+          {/* Upload or polling error */}
+          {error && (
+            <Box
+              bg="rgba(239,68,68,0.10)"
+              borderRadius="lg"
+              p={4}
+              role="alert"
+            >
+              <HStack
+                gap={3}
+                align="start"
+              >
+                <AlertCircle
+                  size={20}
+                  color="#FCA5A5"
+                />
+
+                <Box flex="1">
+                  <Text
+                    color="#FCA5A5"
+                    fontSize="sm"
+                  >
+                    {error}
+                  </Text>
+
+                  {statusCheckFailed && (
+                    <>
+                      <Text
+                        color={colors.muted}
+                        fontSize="sm"
+                        mt={2}
+                      >
+                        Your workout may still be
+                        processing in the background.
+                        Check its status again instead
+                        of uploading the file twice.
+                      </Text>
+
+                      <Button
+                        type="button"
+                        size="sm"
+                        mt={3}
+                        variant="outline"
+                        borderColor={colors.border}
+                        color={colors.white}
+                        onClick={resumePolling}
+                      >
+                        Check Status Again
+                      </Button>
+                    </>
+                  )}
+                </Box>
+              </HStack>
+            </Box>
+          )}
         </Stack>
       </Box>
+
+      {/* Supporting information */}
+      <Text
+        color={colors.muted}
+        fontSize="xs"
+        textAlign="center"
+      >
+        FIT files contain recorded activity,
+        heart-rate, and GPS data when available.
+      </Text>
     </Stack>
   );
 }

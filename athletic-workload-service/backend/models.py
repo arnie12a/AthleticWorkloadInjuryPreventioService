@@ -1,25 +1,30 @@
 import uuid
+from uuid import uuid4
 from datetime import datetime, timezone
 
 from sqlalchemy import (
     Column,
-    Integer,
     String,
+    Integer,
     Float,
+    Date,
     DateTime,
-    ForeignKey
+    Text,
+    ForeignKey,
+    Boolean, 
+
 )
 
-from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import relationship
 
 from database import Base
+from sqlalchemy import Boolean
 
 
 class WorkoutDB(Base):
     __tablename__ = "workouts"
-    training_load = Column(Float, nullable=True)
-    
+        
     id = Column(
         UUID(as_uuid=True),
         primary_key=True,
@@ -99,6 +104,7 @@ class WorkoutRecordDB(Base):
     )
 
 
+
 class AthleteProfileDB(Base):
     __tablename__ = "athlete_profiles"
 
@@ -115,6 +121,18 @@ class AthleteProfileDB(Base):
     resting_heart_rate = Column(
         Integer,
         nullable=True
+    )
+
+    distance_unit = Column(
+        String(2),
+        nullable=False,
+        default="mi"
+    )
+
+    email_alerts_enabled = Column(
+        Boolean,
+        nullable=False,
+        default=False
     )
 
 
@@ -170,3 +188,136 @@ class ProcessingJobDB(Base):
         nullable=False,
         default=0
     )
+
+
+
+class InjuryDB(Base):
+    __tablename__ = "injuries"
+
+    id = Column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid4,
+    )
+
+    user_id = Column(
+        UUID(as_uuid=True),
+        nullable=False,
+        index=True,
+    )
+
+    injury_date = Column(
+        Date,
+        nullable=False,
+        index=True,
+    )
+
+    injury_type = Column(
+        String(120),
+        nullable=False,
+    )
+
+    body_location = Column(
+        String(120),
+        nullable=False,
+    )
+
+    activity = Column(
+        String(100),
+        nullable=True,
+    )
+
+    description = Column(
+        Text,
+        nullable=False,
+    )
+
+    severity = Column(
+        String(30),
+        nullable=True,
+    )
+
+    estimated_recovery_days = Column(
+        Integer,
+        nullable=True,
+    )
+
+    status = Column(
+        String(30),
+        nullable=False,
+        default="recovering",
+    )
+
+    actual_return_date = Column(
+        Date,
+        nullable=True,
+    )
+
+    created_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+    updated_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+    updates = relationship(
+        "InjuryUpdateDB",
+        back_populates="injury",
+        cascade="all, delete-orphan",
+    )
+
+
+class InjuryUpdateDB(Base):
+    __tablename__ = "injury_updates"
+
+    id = Column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid4,
+    )
+
+    injury_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("injuries.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    update_date = Column(
+        Date,
+        nullable=False,
+    )
+
+    pain_level = Column(
+        Integer,
+        nullable=True,
+    )
+
+    notes = Column(
+        Text,
+        nullable=True,
+    )
+
+    activity_tolerance = Column(
+        String(100),
+        nullable=True,
+    )
+
+    created_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+    injury = relationship(
+        "InjuryDB",
+        back_populates="updates",
+    )
+
+
