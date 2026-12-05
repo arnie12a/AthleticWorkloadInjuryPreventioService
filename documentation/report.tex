@@ -1,0 +1,270 @@
+\documentclass[11pt,letterpaper]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,booktabs,tabularx,array}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+\usepackage{microtype}
+\definecolor{accent}{HTML}{B84313}
+\definecolor{navy}{HTML}{203449}
+\usepackage{titlesec}
+\titleformat{\section}{\Large\bfseries\color{navy}}{\thesection}{0.7em}{}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+\title{\textbf{Athletic Workload \& Injury Prevention Service}\\[6pt]\large A Distributed System for Managing the Workload of Athletes to Prevent Injuries}
+\author{Arnav Karnik\\University of Colorado Boulder\\Datacenter Scale Computing Final Project}
+\date{December 4, 2026}
+\begin{document}
+\maketitle
+\section{Project Overview and Goals}
+Athletes collect a ton of information through their wearable devices. These can include heart rate, distance, speed, elevation, GPS coordinates, and time. I personally have a Garmin Forerunner 165 that tracks all these metrics through all activities I record. After experiencing several significant injuries over the past year, I wanted to build a centralized application that connects these garmin measurements with historical training workload and injury records. That way athletes including myself can proactively track their athletic workload to mitigate the risk of getting serious injuries. The application I built allows for athletes to upload Garmin FIT files, examine individual activities, monitor changes in workload, and investigate their training history before an injury to reduce the risk of future injuries. 
+
+
+The project goals were to:
+\begin{itemize}
+\item Ingest and process Garmin FIT activity files asynchronously.
+\item Calculate personalized training load using an athlete's maximum heart rate.
+\item Visualize workout statistics, GPS routes, and historical workload trends.
+\item Provide workload advisories and injury recovery tracking.
+\item Analyze training workload during the 7, 14, and 28 days preceding an injury.
+\end{itemize}
+
+
+
+\section{Hardware and Software Components}
+
+\subsection{Hardware}
+
+\textbf{Components:} Garmin Forerunner 165.
+
+I used my Garmin watch to collect heart rate, distance,
+speed, elevation, and GPS data during athletic activities.
+This allowed me to develop and test the application using
+real athletic data without developing custom hardware.
+The limitation is that users must manually export their
+FIT files and upload them through the frontend.
+
+\subsection{Frontend}
+
+\textbf{Components:} React, TypeScript, Vite, Chakra UI,
+Recharts, and MapLibre.
+
+React and TypeScript were used to develop the frontend,
+with Vite serving the application and Chakra UI providing
+reusable interface components. Recharts visualizes athletic
+workload, while MapLibre displays GPS routes. These
+libraries simplified frontend development but introduced
+dependencies and potential performance limitations when
+visualizing large datasets. The frontend communicates
+with FastAPI to retrieve and display user data.
+
+\subsection{API and Processing}
+
+\textbf{Components:} Python, FastAPI, Uvicorn, fitparse,
+and a background worker.
+
+Python was used to develop the backend, FastAPI to
+implement REST endpoints, and Uvicorn to serve the API.
+The fitparse library extracts athletic data from FIT files.
+I implemented a separate background worker to process
+workouts without blocking API responses. This improves
+responsiveness but introduces additional complexity in
+managing processing jobs and failures. The worker receives
+jobs from Redis and stores processed data in PostgreSQL.
+
+\subsection{Messaging}
+
+\textbf{Components:} Redis Streams, consumer groups,
+and Protobuf.
+
+Redis Streams was used to queue workout processing jobs,
+while consumer groups manage message delivery and recovery.
+Protobuf serializes job identifiers into compact binary
+messages. These technologies allow FastAPI and the worker
+to operate asynchronously. However, message acknowledgements,
+retries, and Protobuf schemas must be explicitly managed.
+
+\subsection{Data and Authentication}
+
+\textbf{Components:} PostgreSQL, SQLAlchemy, Redis cache,
+and Supabase.
+
+PostgreSQL provides persistent relational storage, while
+SQLAlchemy simplifies database interactions for the API
+and worker. Redis caches workload analytics to reduce
+repeated database queries. Supabase provides user
+authentication without requiring a custom authentication
+system. The disadvantages include increasing database
+storage requirements, potentially outdated cached data,
+and dependency on an external authentication service.
+
+\subsection{Operations}
+
+\textbf{Components:} Docker Compose and Pytest.
+
+Docker Compose manages the five application containers,
+their networking, and persistent storage. It provides
+a reproducible environment and allows the application
+to start using a single command. Pytest was used to
+independently test backend components and verify their
+functionality. The limitations are that all containers
+share the resources of one physical machine and automated
+tests do not establish real-world system capacity.
+
+
+
+\section{System Architecture}
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+    x=0.36mm,y=-0.36mm,
+    component/.style={draw,rounded corners=4pt,minimum width=52.2mm,
+        minimum height=15mm,align=center,font=\small\sffamily,inner sep=2pt},
+    arrow/.style={-{Latex[length=2mm]},draw=black!65,line width=.7pt},
+    both/.style={{Latex[length=2mm]}-{Latex[length=2mm]},draw=black!65,line width=.7pt},
+    lab/.style={font=\scriptsize\sffamily,text=black!65,inner sep=1pt}
+]
+\definecolor{garminFill}{HTML}{FFF3E8}
+\definecolor{garminBorder}{HTML}{EA580C}
+\definecolor{authFill}{HTML}{DCFCE7}
+\definecolor{authBorder}{HTML}{16A34A}
+\definecolor{reactFill}{HTML}{E0F2FE}
+\definecolor{reactBorder}{HTML}{0284C7}
+\definecolor{apiFill}{HTML}{CCFBF1}
+\definecolor{apiBorder}{HTML}{0D9488}
+\definecolor{storageFill}{HTML}{FEF3C7}
+\definecolor{storageBorder}{HTML}{D97706}
+\definecolor{redisFill}{HTML}{FEE2E2}
+\definecolor{redisBorder}{HTML}{DC2626}
+\definecolor{workerFill}{HTML}{FFEDD5}
+\definecolor{dbFill}{HTML}{DBEAFE}
+\definecolor{dbBorder}{HTML}{2563EB}
+
+\draw[dashed,rounded corners=8pt,draw=black!45,fill=black!2]
+    (0,65) rectangle (360,365);
+\node[font=\small\bfseries\sffamily,text=black!65] at (180,78) {Docker Compose};
+
+\node[component,fill=garminFill,draw=garminBorder] (garmin) at (88,25)
+    {\textbf{Garmin Watch}\\{\scriptsize FIT files}};
+\node[component,fill=authFill,draw=authBorder] (auth) at (272,25)
+    {\textbf{Supabase}\\{\scriptsize Authentication}};
+\node[component,fill=reactFill,draw=reactBorder] (front) at (88,112)
+    {\textbf{React Frontend}\\{\scriptsize User interface}};
+\node[component,fill=apiFill,draw=apiBorder] (api) at (88,182)
+    {\textbf{FastAPI Backend}\\{\scriptsize REST API}};
+\node[component,fill=storageFill,draw=storageBorder] (files) at (272,182)
+    {\textbf{Shared FIT Volume}\\{\scriptsize Temporary storage}};
+\node[component,fill=redisFill,draw=redisBorder] (redis) at (88,260)
+    {\textbf{Redis}\\{\scriptsize Message queue + cache}};
+\node[component,fill=workerFill,draw=garminBorder] (worker) at (272,260)
+    {\textbf{Python Worker}\\{\scriptsize Workout processing}};
+\node[component,fill=dbFill,draw=dbBorder] (db) at (180,330)
+    {\textbf{PostgreSQL}\\{\scriptsize Persistent data}};
+
+\draw[arrow] (garmin.south) -- (front.north);
+\draw[both] (front.south) -- node[lab,right]{REST / JSON} (api.north);
+\draw[arrow,dashed] (front.east) -- (250,112) -- (250,46);
+\draw[arrow,dashed] (api.north east) -- (294,161) -- (294,46);
+\draw[arrow] (api.east) -- (files.west);
+\draw[both] (api.south) -- node[lab,right]{Protobuf / cache} (redis.north);
+\draw[both] (redis.east) -- node[lab,above]{Jobs} (worker.west);
+\draw[arrow] (files.south) -- node[lab,right]{Read FIT} (worker.north);
+\draw[arrow] (worker.south) |- (db.east);
+\draw[both] (api.west) -- (7,182) -- (7,330) -- (db.west);
+\end{tikzpicture}
+\caption{Simplified architecture of the locally containerized application. Garmin and Supabase are external to Docker Compose.}
+\label{fig:architecture}
+\end{figure}
+
+
+
+
+
+
+
+
+\section{Component Interactions and System Implementation}
+\subsection{Asynchronous Workout Processing}
+\begin{enumerate}
+\item The athlete selects a FIT file and activity name in the frontend.
+\item FastAPI validates the authenticated user, creates a processing job in PostgreSQL, and saves the temporary FIT file in a shared Docker volume.
+\item The API serializes the job identifier using Protobuf and publishes the message to Redis Streams. It returns a job identifier to the frontend.
+\item The worker consumes the message, decodes the job identifier, reads the file, and calculates its SHA-256 hash for duplicate detection.
+\item The worker parses the FIT data, creates workout and sensor records, and calculates training load using the athlete's maximum heart rate when available.
+\item The worker commits the workout and completed job status to PostgreSQL. It invalidates cached analytics, removes the temporary file, and acknowledges the Redis message.
+\item The frontend polls the job status endpoint and retrieves the processed workout for visualization.
+\end{enumerate}
+
+\subsection{Personalized Training Load}
+Training load is calculated using time spent in heart-rate zones. Each zone is defined relative to the athlete's maximum heart rate.
+\begin{center}
+\begin{tabular}{lcc}
+\toprule
+Zone & Percentage of maximum HR & Weight\\
+\midrule
+0 & Below 50\% & 0\\
+1 & 50\% to below 60\% & 1\\
+2 & 60\% to below 70\% & 2\\
+3 & 70\% to below 80\% & 3\\
+4 & 80\% to below 90\% & 4\\
+5 & 90\% and above & 5\\
+\bottomrule
+\end{tabular}
+\end{center}
+The training load in arbitrary units (AU) is
+\begin{equation}
+L=\sum_{i=0}^{5} w_i t_i,
+\end{equation}
+where wi is the zone weight and ti is the number of minutes in that zone. For example, 30 minutes in Zone 3 and 10 minutes in Zone 4 produce 30(3)+10(4)=130 AU. The algorithm sorts valid timestamped heart-rate records and excludes nonpositive intervals and recording gaps exceeding 30 seconds. Historical workloads can be recalculated when the athlete changes their maximum heart rate. Distance preferences affect presentation rather than the stored measurements.
+
+\subsection{Workload Monitoring and Injury Analytics}
+The workload advisory compares the most recent seven calendar days with the weekly average of the preceding 28 days:
+\begin{equation}
+R=\frac{L_{7}}{L_{\mathrm{preceding\ 28}}/4}.
+\end{equation}
+The application classifies ratios below 1.2 as normal, ratios from 1.2 to below 1.5 as elevated, and ratios of at least 1.5 as high. Insufficient history, missing workload values, or a zero baseline produce an insufficient-data advisory. These are configured decision-support thresholds, not validated clinical injury-risk boundaries.
+
+Athletes can log injuries, update recovery status, and record recovery journal entries. The injury analytics endpoint retrieves the 28 calendar days preceding the injury and calculates 7-, 14-, and 28-day workload totals. Activities on or after the injury date are excluded. This allows users to investigate historical training patterns without claiming that workload caused an injury.
+
+
+\section{Testing, Training and Debugging}
+Development followed an incremental approach in which individual components were tested before being integrated. Pytest was used to verify mathematical calculations, parsing, message handling, worker reliability, and API behavior. The reported final automated test suite contained 130 passing tests.
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+\textbf{Test area} & \textbf{Behavior verified}\\
+\midrule
+Workload calculations & Heart-rate zone boundaries, durations, missing records, historical workload ratios and advisory thresholds.\\
+FIT parsing & Summary and sensor extraction using simulated messages and a real FIT file.\\
+Worker and messaging & Protobuf decoding, acknowledgements, pending-message recovery, duplicate detection, retries and cache failure handling.\\
+API and security & Authentication logic, user isolation, profile recalculation, distance preferences and pre-injury workload windows.\\
+End-to-end testing & Real uploads, worker processing, workout visualization and injury logging in the local application and Docker environment.\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+
+\subsection{Debugging Examples}
+
+\textbf{Historical workload recalculation.} Initially, updating maximum heart rate did not update stored historical training loads. The profile update workflow was extended to recalculate affected workouts and invalidate cached analytics.
+
+
+
+\section{Working System, Workload Capacity and Bottlenecks}
+The working system allows an athlete to sign in, configure heart-rate and distance preferences, upload a FIT file, monitor processing status, view workout statistics and GPS routes, inspect workload trends, and log injuries and recovery updates. The local demonstration verified successful workout processing and injury logging using the containerized application. The system supports authenticated athlete accounts, queued workout submissions, time-series sensor processing, personalized training analytics, and persistent injury records. The asynchronous architecture allows jobs to accumulate in Redis while the worker processes them independently of API requests. 
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}p{0.29\linewidth}X@{}}
+\toprule
+\textbf{Potential bottleneck} & \textbf{Impact and possible improvement}\\
+\midrule
+Single worker & Sequential processing can create a backlog. Additional workers could improve throughput after concurrency safeguards are implemented.\\
+Database writes & Thousands of sensor measurements per activity increase storage and insertion costs. Batching and indexing could improve performance.\\
+Duplicate handling & Global file-hash uniqueness may reject the same file across accounts. Per-user uniqueness and concurrency-safe insertion would address this limitation.\\
+
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\end{document}
+
