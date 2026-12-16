@@ -39,6 +39,18 @@ class WorkoutDB(Base):
 
     filename = Column(String, nullable=False)
 
+    description = Column(
+    Text,
+    nullable=True
+)
+
+    is_favorite = Column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="false"
+    )
+
     file_hash = Column(
         String(64),
         nullable=False,

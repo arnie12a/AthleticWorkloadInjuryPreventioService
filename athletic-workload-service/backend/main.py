@@ -29,7 +29,7 @@ from workload import (
     calculate_workload_trends
 )
 
-from schemas import AthleteProfileUpdate
+from schemas import AthleteProfileUpdate, WorkoutUpdate
 from sqlalchemy import func
 
 import json
@@ -54,6 +54,18 @@ from datetime import date, datetime, time, timedelta
 
 from services.workload_alert import calculate_workload_alert
 
+import logging
+
+from datetime import timezone
+
+from services.workload_aggregation import (
+    WorkloadPeriod,
+    get_workload_buckets,
+    calculate_workload_aggregation,
+)
+
+logger = logging.getLogger(__name__)
+
 Base.metadata.create_all(bind=engine)
 
 app = FastAPI(
@@ -71,7 +83,7 @@ app.add_middleware(
         "http://127.0.0.1:5173"
     ],
     allow_credentials=False,
-    allow_methods=["GET", "POST", "PATCH"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
 )
 
@@ -105,11 +117,14 @@ def get_record_position(record, field):
     return float(value) * (180 / 2**31)
 
 
+
 def workout_to_dict(workout):
 
     return {
         "id": str(workout.id),
         "filename": workout.filename,
+        "description": workout.description,
+        "is_favorite": workout.is_favorite,
         "sport": workout.sport,
         "start_time": workout.start_time,
         "duration_seconds": workout.duration_seconds,
@@ -121,6 +136,7 @@ def workout_to_dict(workout):
         "calories": workout.calories,
         "training_load": workout.training_load
     }
+
 
 
 def recalculate_athlete_workloads(
@@ -352,12 +368,22 @@ async def upload_workout(
 
 @app.get("/workouts")
 async def get_workouts(
+    favorites_only: bool = False,
     current_user=Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+
+    query = db.query(WorkoutDB).filter(
+        WorkoutDB.user_id == current_user["id"]
+    )
+
+    if favorites_only:
+        query = query.filter(
+            WorkoutDB.is_favorite.is_(True)
+        )
+
     workouts = (
-        db.query(WorkoutDB)
-        .filter(WorkoutDB.user_id == current_user["id"])
+        query
         .order_by(WorkoutDB.start_time.desc())
         .all()
     )
@@ -389,6 +415,107 @@ async def get_workout(
         )
 
     return workout_to_dict(workout)
+
+
+@app.patch("/workouts/{workout_id}")
+def update_workout(
+    workout_id: UUID,
+    updates: WorkoutUpdate,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user)
+):
+
+    workout = db.query(WorkoutDB).filter(
+        WorkoutDB.id == workout_id,
+        WorkoutDB.user_id == current_user["id"]
+    ).first()
+
+    if workout is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Workout not found"
+        )
+
+    update_data = updates.model_dump(
+        exclude_unset=True
+    )
+
+    if "description" in update_data:
+        description = update_data["description"]
+
+        if description is not None:
+            description = description.strip()
+
+        workout.description = description or None
+
+    if "is_favorite" in update_data:
+        workout.is_favorite = update_data["is_favorite"]
+
+    try:
+        db.commit()
+        db.refresh(workout)
+
+    except Exception:
+        db.rollback()
+        logger.exception("Failed to update workout")
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to update workout"
+        )
+
+    return {
+        "message": "Workout updated successfully",
+        "workout": workout_to_dict(workout)
+    }
+
+
+@app.delete("/workouts/{workout_id}")
+def delete_workout(
+    workout_id: UUID,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user)
+):
+
+    user_id = current_user["id"]
+
+    workout = db.query(WorkoutDB).filter(
+        WorkoutDB.id == workout_id,
+        WorkoutDB.user_id == user_id
+    ).first()
+
+    if workout is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Workout not found"
+        )
+
+    try:
+        db.delete(workout)
+        db.commit()
+
+    except Exception:
+        db.rollback()
+        logger.exception("Failed to delete workout")
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to delete workout"
+        )
+
+    try:
+        invalidate_workload_cache(user_id)
+
+    except Exception:
+        logger.exception(
+            "Workout deleted but cache invalidation failed"
+        )
+
+    return {
+        "message": "Workout deleted successfully",
+        "workout_id": str(workout_id)
+    }
+
 
 
 @app.get("/workouts/{workout_id}/records")
@@ -592,6 +719,85 @@ async def get_training_trends(
         pass
 
     return result
+
+
+@app.get("/analytics/workload")
+def get_workload_aggregation(
+    period: WorkloadPeriod = "week",
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    user_id = current_user["id"]
+
+    today = datetime.now(timezone.utc).date()
+
+    cache_key = (
+        f"workload:aggregation:{user_id}:{period}"
+    )
+
+    # Check Redis cache
+    try:
+        cached = redis_client.get(cache_key)
+
+        if cached is not None:
+            result = json.loads(cached)
+
+            if result.get("end_date") == today.isoformat():
+                return result
+
+    except RedisError:
+        pass
+
+    # Determine the requested date range
+    buckets = get_workload_buckets(
+        period=period,
+        today=today,
+    )
+
+    start_date = buckets[0]["start_date"]
+
+    start_datetime = datetime.combine(
+        start_date,
+        time.min,
+    )
+
+    end_datetime = datetime.combine(
+        today + timedelta(days=1),
+        time.min,
+    )
+
+    # Retrieve only the authenticated user's workouts
+    # within the requested period.
+    workouts = (
+        db.query(WorkoutDB)
+        .filter(
+            WorkoutDB.user_id == user_id,
+            WorkoutDB.start_time >= start_datetime,
+            WorkoutDB.start_time < end_datetime,
+        )
+        .order_by(WorkoutDB.start_time.asc())
+        .all()
+    )
+
+    result = calculate_workload_aggregation(
+        workouts=workouts,
+        period=period,
+        today=today,
+    )
+
+    # Cache results for five minutes
+    try:
+        redis_client.setex(
+            cache_key,
+            300,
+            json.dumps(result),
+        )
+
+    except RedisError:
+        pass
+
+    return result
+
 
 @app.get("/auth/me")
 async def get_my_profile(

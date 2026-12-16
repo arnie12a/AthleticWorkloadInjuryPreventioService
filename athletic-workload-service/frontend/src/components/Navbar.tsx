@@ -79,8 +79,11 @@ export default function Navbar() {
         wrap="wrap"
         gap={4}
       >
-        {/* Application logo */}
-        <Link to="/dashboard">
+        {/* Application logo — Home page */}
+        <Link
+          to="/"
+          aria-label="Athletic Workload home"
+        >
           <HStack gap={3}>
             <Box
               bg="rgba(252,76,2,0.13)"

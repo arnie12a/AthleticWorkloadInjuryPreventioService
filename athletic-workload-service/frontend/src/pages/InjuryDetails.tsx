@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useNavigate } from "react-router-dom";
 
 import {
   Box,
@@ -31,6 +31,7 @@ import {
   ChevronUp,
   ChartNoAxesCombined,
   CheckCircle2,
+  Trash2,
 } from "lucide-react";
 
 import { apiRequest } from "../lib/api";
@@ -149,6 +150,10 @@ function statusColor(status: string) {
 }
 
 export default function InjuryDetails() {
+  const navigate = useNavigate();
+  const [deleting, setDeleting] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
   const { injuryId } =
     useParams<{ injuryId: string }>();
 
@@ -238,6 +243,8 @@ export default function InjuryDetails() {
 
     setShowUpdateForm(false);
     setShowAnalytics(false);
+    setConfirmDelete(false);
+    setDeleteError("");
 
     setUpdateDate(localDate());
     setPainLevel("");
@@ -304,7 +311,7 @@ export default function InjuryDetails() {
   }, [injuryId]);
 
   const isSaving =
-    savingStatus || savingUpdate;
+    savingStatus || savingUpdate || deleting;
 
   const hasStatusChanges =
     injury != null &&
@@ -504,6 +511,26 @@ export default function InjuryDetails() {
       );
     } finally {
       setSavingUpdate(false);
+    }
+  }
+
+  async function deleteInjury() {
+    if (!injuryId || !injury || isSaving || !confirmDelete) return;
+
+    setDeleting(true);
+    setDeleteError("");
+
+    try {
+      await apiRequest(`/injuries/${injuryId}`, {
+        method: "DELETE",
+      });
+      navigate("/injuries", { replace: true });
+    } catch (err) {
+      setDeleteError(
+        err instanceof Error ? err.message : "Unable to delete injury."
+      );
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -1141,6 +1168,58 @@ export default function InjuryDetails() {
           />
         </Box>
       )}
+
+      {/* Delete injury */}
+      <Box {...cardStyle} p={{ base: 4, md: 5 }}>
+        <Stack gap={3}>
+          <Heading size="sm" color="#FCA5A5">
+            {confirmDelete ? "Delete this injury?" : "Delete Injury"}
+          </Heading>
+          <Text fontSize="sm" color={colors.muted}>
+            {confirmDelete
+              ? "This permanently removes the injury and all recovery updates. Your workouts will not be deleted. This cannot be undone."
+              : "Permanently remove this injury from your history."}
+          </Text>
+          {deleteError && (
+            <Text color="#FCA5A5" role="alert" fontSize="sm">
+              {deleteError}
+            </Text>
+          )}
+          <HStack justify="flex-end" wrap="wrap">
+            {confirmDelete && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={isSaving}
+                onClick={() => {
+                  setConfirmDelete(false);
+                  setDeleteError("");
+                }}
+              >
+                Cancel
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant={confirmDelete ? "solid" : "outline"}
+              colorPalette="red"
+              disabled={isSaving}
+              loading={deleting}
+              onClick={() => {
+                if (confirmDelete) {
+                  void deleteInjury();
+                } else {
+                  setConfirmDelete(true);
+                  setDeleteError("");
+                }
+              }}
+            >
+              <Trash2 size={17} />
+              {confirmDelete ? "Confirm deletion" : "Delete injury"}
+            </Button>
+          </HStack>
+        </Stack>
+      </Box>
 
       {/* Disclaimer */}
       <Text

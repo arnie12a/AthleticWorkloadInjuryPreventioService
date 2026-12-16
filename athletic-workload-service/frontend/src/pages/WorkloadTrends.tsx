@@ -1,5 +1,5 @@
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 
 import {
   Box,
@@ -14,19 +14,7 @@ import {
 } from "@chakra-ui/react";
 
 import {
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-} from "recharts";
-
-import {
   Activity,
-  CalendarDays,
-  TrendingUp,
   AlertTriangle,
   CheckCircle2,
   Info,
@@ -34,8 +22,10 @@ import {
 } from "lucide-react";
 
 import { apiRequest } from "../lib/api";
-import TrainingInsights from "../components/TrainingInsights";
 import { colors } from "../theme/colors";
+
+import TrainingInsights from "../components/TrainingInsights";
+import WorkloadChart from "../components/WorkloadChart";
 
 type Workout = {
   id: string;
@@ -43,19 +33,20 @@ type Workout = {
   training_load: number | null;
 };
 
-type DateRange = 7 | 30 | 90;
-
 type WorkloadAlert = {
   as_of_date: string;
   acute_load: number;
   baseline_weekly_load: number;
   workload_ratio: number | null;
+
   status:
     | "normal"
     | "elevated"
     | "high"
     | "insufficient_data";
+
   message: string;
+
   data_quality: {
     has_enough_history: boolean;
     missing_load_workouts: number;
@@ -64,36 +55,12 @@ type WorkloadAlert = {
   };
 };
 
-function dateKey(date: Date) {
-  return [
-    date.getFullYear(),
-    String(date.getMonth() + 1).padStart(2, "0"),
-    String(date.getDate()).padStart(2, "0"),
-  ].join("-");
-}
-
-function formatDate(value: string) {
-  const [year, month, day] = value
-    .split("-")
-    .map(Number);
-
-  return new Date(
-    year,
-    month - 1,
-    day
-  ).toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-  });
-}
-
-function workoutDate(value: string) {
-  const date = new Date(value);
-
-  return Number.isNaN(date.getTime())
-    ? null
-    : date;
-}
+const cardStyle = {
+  bg: colors.surface,
+  border: "1px solid",
+  borderColor: colors.border,
+  borderRadius: "xl",
+};
 
 function getAlertAppearance(
   status: WorkloadAlert["status"]
@@ -117,7 +84,7 @@ function getAlertAppearance(
 
     case "normal":
       return {
-        label: "Within Baseline Range",
+        label: "Training Load Not Elevated",
         color: "#86EFAC",
         background: "rgba(34,197,94,0.10)",
         Icon: CheckCircle2,
@@ -151,8 +118,7 @@ function WorkloadAlertCard({
     },
     {
       label: "Historical Weekly Baseline",
-      value:
-        `${alert.baseline_weekly_load.toFixed(1)} AU`,
+      value: `${alert.baseline_weekly_load.toFixed(1)} AU`,
     },
     {
       label: "Workload Ratio",
@@ -167,12 +133,10 @@ function WorkloadAlertCard({
 
   return (
     <Box
-      bg={colors.surface}
-      border="1px solid"
-      borderColor={colors.border}
-      borderRadius="2xl"
+      {...cardStyle}
       p={{ base: 5, md: 7 }}
     >
+      {/* Training load monitor heading */}
       <HStack
         justify="space-between"
         align="start"
@@ -212,6 +176,7 @@ function WorkloadAlertCard({
         </Badge>
       </HStack>
 
+      {/* Workload comparison metrics */}
       <SimpleGrid
         columns={{ base: 1, md: 3 }}
         gap={4}
@@ -241,6 +206,7 @@ function WorkloadAlertCard({
         ))}
       </SimpleGrid>
 
+      {/* Workload advisory */}
       <Box
         bg={appearance.background}
         border="1px solid"
@@ -278,6 +244,7 @@ function WorkloadAlertCard({
         </HStack>
       </Box>
 
+      {/* Training history coverage */}
       <SimpleGrid
         columns={{ base: 1, md: 2 }}
         gap={4}
@@ -310,6 +277,7 @@ function WorkloadAlertCard({
         </Box>
       </SimpleGrid>
 
+      {/* Missing training load warning */}
       {alert.data_quality.missing_load_workouts > 0 && (
         <Text
           color="#FBBF24"
@@ -322,6 +290,19 @@ function WorkloadAlertCard({
         </Text>
       )}
 
+      {/* Insufficient history information */}
+      {!alert.data_quality.has_enough_history && (
+        <Text
+          color={colors.muted}
+          fontSize="sm"
+          mt={4}
+        >
+          Continue uploading activities to build
+          a more complete historical training baseline.
+        </Text>
+      )}
+
+      {/* Supporting information */}
       <Text
         fontSize="xs"
         color={colors.muted}
@@ -345,172 +326,107 @@ export default function WorkloadTrends() {
   const [alert, setAlert] =
     useState<WorkloadAlert | null>(null);
 
-  const [range, setRange] =
-    useState<DateRange>(30);
+  const [loading, setLoading] =
+    useState(true);
 
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState("");
-  const [alertError, setAlertError] = useState("");
+  const [refreshing, setRefreshing] =
+    useState(false);
 
-  async function loadData(
-    showInitialLoading = false
-  ) {
-    if (showInitialLoading) {
-      setLoading(true);
-    } else {
-      setRefreshing(true);
-    }
+  const [error, setError] =
+    useState("");
 
-    setError("");
-    setAlertError("");
+  const [alertError, setAlertError] =
+    useState("");
 
-    try {
-      const results = await Promise.allSettled([
-        apiRequest("/workouts"),
-        apiRequest("/analytics/workload-alert"),
-      ]);
+  // Changing this value refreshes the D3 chart
+  // without resetting the selected time period.
+  const [refreshKey, setRefreshKey] =
+    useState(0);
 
-      const workoutResult = results[0];
-      const alertResult = results[1];
-
-      if (workoutResult.status === "fulfilled") {
-        setWorkouts(
-          workoutResult.value.workouts ?? []
-        );
+  // Retrieve workload advisory and workout history.
+  const loadData = useCallback(
+    async (showInitialLoading = false) => {
+      if (showInitialLoading) {
+        setLoading(true);
       } else {
+        setRefreshing(true);
+      }
+
+      setError("");
+      setAlertError("");
+
+      try {
+        const [
+          workoutResult,
+          alertResult,
+        ] = await Promise.allSettled([
+          apiRequest("/workouts"),
+          apiRequest("/analytics/workload-alert"),
+        ]);
+
+        // Workout history is used by TrainingInsights.
+        if (workoutResult.status === "fulfilled") {
+          setWorkouts(
+            workoutResult.value.workouts ?? []
+          );
+        } else {
+          setError(
+            workoutResult.reason instanceof Error
+              ? workoutResult.reason.message
+              : "Unable to load workout history."
+          );
+        }
+
+        // Workload advisory.
+        if (alertResult.status === "fulfilled") {
+          setAlert(alertResult.value);
+        } else {
+          setAlert(null);
+
+          setAlertError(
+            alertResult.reason instanceof Error
+              ? alertResult.reason.message
+              : "Unable to load workload advisory."
+          );
+        }
+      } catch (err) {
         setError(
-          workoutResult.reason instanceof Error
-            ? workoutResult.reason.message
-            : "Unable to load workouts"
+          err instanceof Error
+            ? err.message
+            : "Unable to load workload data."
         );
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
       }
-
-      if (alertResult.status === "fulfilled") {
-        setAlert(alertResult.value);
-      } else {
-        setAlert(null);
-        setAlertError(
-          alertResult.reason instanceof Error
-            ? alertResult.reason.message
-            : "Unable to load workload alert"
-        );
-      }
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }
-
-  useEffect(() => {
-    void loadData(true);
-  }, []);
-
-  const chartData = useMemo(() => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
-    const start = new Date(today);
-    start.setDate(today.getDate() - range + 1);
-
-    const daily = new Map<string, number>();
-
-    for (let i = 0; i < range; i++) {
-      const date = new Date(start);
-      date.setDate(start.getDate() + i);
-
-      daily.set(dateKey(date), 0);
-    }
-
-    for (const workout of workouts) {
-      if (
-        !workout.start_time ||
-        workout.training_load == null
-      ) {
-        continue;
-      }
-
-      const date = workoutDate(
-        workout.start_time
-      );
-
-      if (!date) continue;
-
-      const key = dateKey(date);
-
-      if (daily.has(key)) {
-        daily.set(
-          key,
-          (daily.get(key) ?? 0) +
-            workout.training_load
-        );
-      }
-    }
-
-    return Array.from(daily.entries()).map(
-      ([date, load]) => ({
-        date,
-        label: formatDate(date),
-        load: Number(load.toFixed(2)),
-      })
-    );
-  }, [workouts, range]);
-
-  const filteredWorkouts = useMemo(() => {
-    const today = new Date();
-    today.setHours(23, 59, 59, 999);
-
-    const start = new Date(today);
-    start.setHours(0, 0, 0, 0);
-    start.setDate(today.getDate() - range + 1);
-
-    return workouts.filter((workout) => {
-      if (!workout.start_time) return false;
-
-      const date = workoutDate(
-        workout.start_time
-      );
-
-      return (
-        date !== null &&
-        date >= start &&
-        date <= today
-      );
-    });
-  }, [workouts, range]);
-
-  const totalLoad = chartData.reduce(
-    (sum, day) => sum + day.load,
-    0
+    },
+    []
   );
 
-  const averageWeeklyLoad =
-    totalLoad / (range / 7);
+  // Initial page load.
+  useEffect(() => {
+    void loadData(true);
+  }, [loadData]);
 
-  const stats = [
-    {
-      label: "Total Training Load",
-      value: `${totalLoad.toFixed(1)} AU`,
-      icon: Activity,
-    },
-    {
-      label: "Activities",
-      value: String(filteredWorkouts.length),
-      icon: CalendarDays,
-    },
-    {
-      label: "Average Weekly Workload",
-      value:
-        `${averageWeeklyLoad.toFixed(1)} AU/week`,
-      icon: TrendingUp,
-    },
-  ];
+  // Refresh advisory, workout history, and D3 chart.
+  async function refreshAll() {
+    if (refreshing || loading) return;
+
+    setRefreshKey(
+      (previous) => previous + 1
+    );
+
+    await loadData();
+  }
 
   return (
     <Stack
-      gap={8}
+      gap={7}
       color={colors.white}
+      w="100%"
+      minW={0}
     >
+      {/* Page heading */}
       <HStack
         justify="space-between"
         align="start"
@@ -522,28 +438,43 @@ export default function WorkloadTrends() {
             Workload Trends
           </Heading>
 
-          <Text color={colors.muted} mt={2}>
+          <Text
+            color={colors.muted}
+            mt={2}
+          >
             Monitor your training workload
             across all activities.
           </Text>
         </Box>
 
         <Button
+          type="button"
           variant="outline"
           borderColor={colors.border}
           color={colors.white}
           disabled={refreshing || loading}
-          onClick={() => void loadData()}
+          loading={refreshing}
+          _hover={{
+            bg: colors.surfaceHover,
+          }}
+          onClick={() => void refreshAll()}
         >
           <RefreshCw size={16} />
+
           Refresh
         </Button>
       </HStack>
 
+      {/* Initial loading state */}
       {loading && (
-        <HStack gap={3}>
+        <HStack
+          gap={3}
+          py={5}
+          color={colors.muted}
+        >
           <Spinner color={colors.orange} />
-          <Text color={colors.muted}>
+
+          <Text>
             Loading workload data...
           </Text>
         </HStack>
@@ -551,197 +482,117 @@ export default function WorkloadTrends() {
 
       {!loading && (
         <>
+          {/* Training load monitor */}
           {alert && (
             <WorkloadAlertCard alert={alert} />
           )}
 
+          {/* Independent advisory error */}
           {alertError && (
-            <Text
-              color="#FCA5A5"
-              role="alert"
+            <Box
+              {...cardStyle}
+              p={5}
             >
-              Workload monitor: {alertError}
-            </Text>
+              <HStack
+                gap={3}
+                align="start"
+              >
+                <AlertTriangle
+                  size={20}
+                  color="#FBBF24"
+                />
+
+                <Box flex="1">
+                  <Text
+                    color="#FBBF24"
+                    fontWeight="semibold"
+                    fontSize="sm"
+                  >
+                    Workload monitor unavailable
+                  </Text>
+
+                  <Text
+                    color={colors.muted}
+                    fontSize="sm"
+                    mt={2}
+                    role="alert"
+                  >
+                    {alertError}
+                  </Text>
+                </Box>
+              </HStack>
+            </Box>
           )}
 
-          <HStack gap={3} wrap="wrap">
-            {([7, 30, 90] as DateRange[]).map(
-              (days) => (
-                <Button
-                  key={days}
-                  size="sm"
-                  bg={
-                    range === days
-                      ? colors.orange
-                      : colors.surface
-                  }
-                  color={
-                    range === days
-                      ? colors.white
-                      : colors.muted
-                  }
-                  border="1px solid"
-                  borderColor={
-                    range === days
-                      ? colors.orange
-                      : colors.border
-                  }
-                  _hover={{
-                    bg:
-                      range === days
-                        ? colors.orangeHover
-                        : colors.surfaceHover,
-                  }}
-                  onClick={() => setRange(days)}
-                >
-                  {days} Days
-                </Button>
-              )
-            )}
-          </HStack>
+          {/* D3.js workload visualization */}
+          <WorkloadChart
+            initialPeriod="month"
+            refreshKey={refreshKey}
+          />
 
+          {/* Workout history error */}
           {error && (
-            <Text
-              color="#FCA5A5"
-              role="alert"
+            <Box
+              {...cardStyle}
+              p={5}
             >
-              {error}
-            </Text>
+              <Text
+                color="#FCA5A5"
+                fontSize="sm"
+                role="alert"
+              >
+                {error}
+              </Text>
+
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                borderColor={colors.border}
+                color={colors.white}
+                mt={3}
+                disabled={refreshing}
+                onClick={() => void refreshAll()}
+              >
+                Try Again
+              </Button>
+            </Box>
           )}
 
-          {!error && (
-            <>
-              <SimpleGrid
-                columns={{ base: 1, md: 3 }}
-                gap={4}
-              >
-                {stats.map(
-                  ({ label, value, icon: Icon }) => (
-                    <Box
-                      key={label}
-                      bg={colors.surface}
-                      border="1px solid"
-                      borderColor={colors.border}
-                      borderRadius="xl"
-                      p={6}
-                    >
-                      <HStack
-                        color={colors.muted}
-                        gap={2}
-                        mb={3}
-                      >
-                        <Icon
-                          size={18}
-                          color={colors.orange}
-                        />
+          {/* Advanced training insights */}
+          {!error && workouts.length > 0 && (
+            <TrainingInsights
+              workouts={workouts}
+            />
+          )}
 
-                        <Text fontSize="sm">
-                          {label}
-                        </Text>
-                      </HStack>
+          {/* Empty workout history */}
+          {!error && workouts.length === 0 && (
+            <Box
+              {...cardStyle}
+              p={7}
+              textAlign="center"
+            >
+              <Stack gap={3} align="center">
+                <Activity
+                  size={30}
+                  color={colors.muted}
+                />
 
-                      <Heading size="xl">
-                        {value}
-                      </Heading>
-                    </Box>
-                  )
-                )}
-              </SimpleGrid>
-
-              <Box
-                bg={colors.surface}
-                border="1px solid"
-                borderColor={colors.border}
-                borderRadius="2xl"
-                p={{ base: 4, md: 6 }}
-              >
-                <Heading size="md" mb={2}>
-                  Daily Training Load
+                <Heading size="md">
+                  No training history yet
                 </Heading>
 
                 <Text
                   color={colors.muted}
                   fontSize="sm"
-                  mb={6}
                 >
-                  Heart-rate-based training load (AU)
+                  Upload your Garmin activities
+                  to start building personalized
+                  training insights.
                 </Text>
-
-                <Box w="100%" h="350px">
-                  <ResponsiveContainer
-                    width="100%"
-                    height="100%"
-                  >
-                    <BarChart
-                      data={chartData}
-                      margin={{
-                        top: 10,
-                        right: 10,
-                        left: 0,
-                        bottom: 10,
-                      }}
-                    >
-                      <CartesianGrid
-                        stroke={colors.border}
-                        strokeDasharray="3 3"
-                        vertical={false}
-                      />
-
-                      <XAxis
-                        dataKey="label"
-                        stroke={colors.muted}
-                        tick={{ fontSize: 11 }}
-                        minTickGap={25}
-                        interval="preserveStartEnd"
-                      />
-
-                      <YAxis
-                        stroke={colors.muted}
-                        tick={{ fontSize: 12 }}
-                        allowDecimals={false}
-                      />
-
-                      <Tooltip
-                        contentStyle={{
-                          backgroundColor:
-                            colors.surface,
-                          border:
-                            `1px solid ${colors.border}`,
-                          borderRadius: "10px",
-                          color: colors.white,
-                        }}
-                        labelStyle={{
-                          color: colors.white,
-                        }}
-                        formatter={(value) => [
-                          `${Number(value).toFixed(1)} AU`,
-                          "Training Load",
-                        ]}
-                      />
-
-                      <Bar
-                        dataKey="load"
-                        fill={colors.orange}
-                        name="Training Load"
-                        radius={[4, 4, 0, 0]}
-                        maxBarSize={45}
-                      />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </Box>
-
-                <Text
-                  fontSize="xs"
-                  color={colors.muted}
-                  mt={4}
-                >
-                  Days without uploaded training-load
-                  data are shown as zero.
-                </Text>
-              </Box>
-
-              <TrainingInsights workouts={workouts} />
-            </>
+              </Stack>
+            </Box>
           )}
         </>
       )}

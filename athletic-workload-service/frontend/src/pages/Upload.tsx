@@ -18,6 +18,7 @@ import {
   HStack,
   Field,
   Spinner,
+  Textarea,
 } from "@chakra-ui/react";
 
 import {
@@ -26,6 +27,7 @@ import {
   FileText,
   AlertCircle,
   ArrowRight,
+  Star,
   X,
 } from "lucide-react";
 
@@ -91,6 +93,11 @@ export default function Upload({
   const [activityName, setActivityName] =
     useState("");
 
+  const [description, setDescription] = useState("");
+  const [isFavorite, setIsFavorite] = useState(false);
+  const [metadataError, setMetadataError] = useState("");
+  const submittedMetadata = useRef<{ description?: string; is_favorite?: boolean }>({});
+
   const [job, setJob] =
     useState<Job | null>(null);
 
@@ -141,6 +148,9 @@ export default function Upload({
     setError("");
     setJob(null);
     setStatusCheckFailed(false);
+    setDescription("");
+    setIsFavorite(false);
+    setMetadataError("");
 
     if (!selected) {
       setFile(null);
@@ -235,9 +245,41 @@ export default function Upload({
     setLoading(false);
     setIsDragging(false);
     setStatusCheckFailed(false);
+    setDescription("");
+    setIsFavorite(false);
+    setMetadataError("");
+    submittedMetadata.current = {};
 
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
+    }
+  }
+
+  // Save optional metadata only after the worker creates the workout.
+  async function saveMetadata(result: Job) {
+    setMetadataError("");
+    try {
+      const changes = submittedMetadata.current;
+      if (Object.keys(changes).length > 0) {
+        if (!result.workout_id) {
+          throw new Error("No workout ID was returned. Check your activities.");
+        }
+        await apiRequest(`/workouts/${result.workout_id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(changes),
+        });
+      }
+    } catch (err) {
+      if (mounted.current) {
+        setMetadataError(err instanceof Error ? err.message : "Unable to save activity details.");
+        setLoading(false);
+      }
+      return;
+    }
+    if (mounted.current) {
+      setLoading(false);
+      onComplete?.();
     }
   }
 
@@ -258,9 +300,7 @@ export default function Upload({
 
       if (result.status === "completed") {
         stopPolling();
-        setLoading(false);
-
-        onComplete?.();
+        await saveMetadata(result);
         return;
       }
 
@@ -328,6 +368,11 @@ export default function Upload({
     setError("");
     setJob(null);
     setStatusCheckFailed(false);
+    setMetadataError("");
+    submittedMetadata.current = {
+      ...(description.trim() ? { description: description.trim() } : {}),
+      ...(isFavorite ? { is_favorite: true } : {}),
+    };
 
     try {
       const renamedFile = new File(
@@ -624,6 +669,42 @@ export default function Upload({
             </Field.HelperText>
           </Field.Root>
 
+          <Field.Root>
+            <Field.Label color={colors.white}>
+              Activity Description (optional)
+            </Field.Label>
+            <Textarea
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              maxLength={5000}
+              rows={4}
+              disabled={!canEdit}
+              placeholder="Record how the activity went or any achievements."
+              bg={colors.background}
+              borderColor={colors.border}
+              color={colors.white}
+              _focusVisible={{ borderColor: colors.orange }}
+            />
+            <Field.HelperText color={colors.muted}>
+              {description.length}/5000 characters
+            </Field.HelperText>
+          </Field.Root>
+
+          <Button
+            type="button"
+            variant="outline"
+            justifyContent="flex-start"
+            borderColor={isFavorite ? "#FBBF24" : colors.border}
+            color={isFavorite ? "#FBBF24" : colors.muted}
+            aria-pressed={isFavorite}
+            disabled={!canEdit}
+            onClick={() => setIsFavorite((previous) => !previous)}
+            _hover={{ bg: colors.surfaceHover }}
+          >
+            <Star size={18} fill={isFavorite ? "currentColor" : "none"} />
+            {isFavorite ? "Marked as favorite" : "Mark as favorite"}
+          </Button>
+
           {/* Upload button */}
           {!completed &&
             !loading &&
@@ -673,7 +754,9 @@ export default function Upload({
                       ? "Uploading activity..."
                       : job.status === "pending"
                         ? "Waiting for processing..."
-                        : "Analyzing your workout..."}
+                        : job.status === "completed"
+                          ? "Saving activity details..."
+                          : "Analyzing your workout..."}
                   </Text>
 
                   <Text
@@ -685,7 +768,9 @@ export default function Upload({
                       ? "Sending your FIT file to the server."
                       : job.status === "pending"
                         ? "Your activity is in the processing queue."
-                        : "Extracting workout data and calculating training load."}
+                        : job.status === "completed"
+                          ? "Saving your optional description and favorite status."
+                          : "Extracting workout data and calculating training load."}
                   </Text>
                 </Box>
               </HStack>
@@ -693,8 +778,23 @@ export default function Upload({
           )}
 
           {/* Completed upload */}
-          {completed && (
+          {completed && !loading && job && (
             <Stack gap={4}>
+              {metadataError && (
+                <Box border="1px solid" borderColor="#FBBF24" borderRadius="lg" p={4} role="alert">
+                  <Text color="#FBBF24" fontWeight="semibold">
+                    Workout processed, but optional details could not be saved.
+                  </Text>
+                  <Text color={colors.muted} fontSize="sm" mt={2}>{metadataError}</Text>
+                  <Button mt={3} size="sm" variant="outline" color={colors.white}
+                    onClick={() => { setLoading(true); void saveMetadata(job); }}>
+                    Retry saving details
+                  </Button>
+                  <Text color={colors.muted} fontSize="xs" mt={2}>
+                    You can also edit the details on the activity page. Do not upload the FIT file again.
+                  </Text>
+                </Box>
+              )}
               <Box
                 bg="rgba(34,197,94,0.10)"
                 border="1px solid"

@@ -25,6 +25,7 @@ import { DistanceUnitProvider } from
 import Navbar from "./components/Navbar";
 
 import Login from "./pages/Login";
+import Home from "./pages/Home";
 import Dashboard from "./pages/Dashboard";
 import Upload from "./pages/Upload";
 import OverallStatistics from "./pages/OverallStatistics";
@@ -69,6 +70,12 @@ function AuthenticatedApp() {
   return (
     <Routes>
       <Route element={<Layout />}>
+
+        {/* Home page */}
+        <Route
+          path="/"
+          element={<Home />}
+        />
 
         {/* Main dashboard */}
         <Route
@@ -131,7 +138,7 @@ function AuthenticatedApp() {
       <Route
         path="*"
         element={
-          <Navigate to="/dashboard" replace />
+          <Navigate to="/" replace />
         }
       />
     </Routes>

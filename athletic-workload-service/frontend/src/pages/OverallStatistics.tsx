@@ -31,6 +31,7 @@ import {
   Search,
   Plus,
   X,
+  Star,
 } from "lucide-react";
 
 import { apiRequest } from "../lib/api";
@@ -42,6 +43,7 @@ import { formatDistance } from "../utils/units";
 type Workout = {
   id: string;
   filename: string;
+  is_favorite: boolean;
   sport: string | null;
   start_time: string | null;
   duration_seconds: number | null;
@@ -134,6 +136,31 @@ export default function OverallStatistics() {
   const [error, setError] = useState("");
 
   const [search, setSearch] = useState("");
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [savingId, setSavingId] = useState<string | null>(null);
+  const [favoriteError, setFavoriteError] = useState("");
+
+  async function toggleFavorite(workout: Workout) {
+    if (savingId || refreshing) return;
+    setSavingId(workout.id);
+    setFavoriteError("");
+    try {
+      const result = await apiRequest(`/workouts/${workout.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ is_favorite: !workout.is_favorite }),
+      });
+      setWorkouts(previous => previous.map(item =>
+        item.id === workout.id ? { ...item, is_favorite: result.workout.is_favorite } : item
+      ));
+    } catch (err) {
+      setFavoriteError(err instanceof Error ? err.message : "Unable to update favorite.");
+    } finally {
+      setSavingId(null);
+    }
+  }
+
+  const favoriteCount = workouts.filter(w => w.is_favorite).length;
   const [selectedSport, setSelectedSport] =
     useState("all");
 
@@ -209,7 +236,7 @@ export default function OverallStatistics() {
           selectedSport === "all" ||
           sport === selectedSport;
 
-        return matchesSearch && matchesSport;
+        return matchesSearch && matchesSport && (!favoritesOnly || workout.is_favorite);
       })
       .sort((a, b) => {
         const aTime =
@@ -220,7 +247,7 @@ export default function OverallStatistics() {
 
         return bTime - aTime;
       });
-  }, [workouts, search, selectedSport]);
+  }, [workouts, search, selectedSport, favoritesOnly]);
 
   // Group filtered activities by month
   const groupedWorkouts = useMemo(() => {
@@ -249,11 +276,12 @@ export default function OverallStatistics() {
   function clearFilters() {
     setSearch("");
     setSelectedSport("all");
+    setFavoritesOnly(false);
   }
 
   const hasFilters =
     search.trim() !== "" ||
-    selectedSport !== "all";
+    selectedSport !== "all" || favoritesOnly;
 
   return (
     <Stack
@@ -285,7 +313,7 @@ export default function OverallStatistics() {
             variant="outline"
             borderColor={colors.border}
             color={colors.muted}
-            disabled={refreshing}
+            disabled={refreshing || savingId !== null}
             loading={refreshing}
             onClick={() => void loadWorkouts()}
             aria-label="Refresh activities"
@@ -313,6 +341,23 @@ export default function OverallStatistics() {
           </Button>
         </HStack>
       </Flex>
+
+      <HStack gap={2} flexWrap="wrap">
+        <Button size="sm" variant={favoritesOnly ? "outline" : "solid"}
+          bg={favoritesOnly ? colors.surface : colors.orange}
+          color={colors.white} borderColor={colors.border}
+          aria-pressed={!favoritesOnly} onClick={() => setFavoritesOnly(false)}>
+          All Activities ({workouts.length})
+        </Button>
+        <Button size="sm" variant={favoritesOnly ? "solid" : "outline"}
+          bg={favoritesOnly ? colors.orange : colors.surface}
+          color={colors.white} borderColor={colors.border}
+          aria-pressed={favoritesOnly} onClick={() => setFavoritesOnly(true)}>
+          <Star size={16} fill={favoritesOnly ? "currentColor" : "none"} />
+          Favorites ({favoriteCount})
+        </Button>
+      </HStack>
+      {favoriteError && <Text color="#FCA5A5" role="alert">{favoriteError}</Text>}
 
       {/* Search bar */}
       <Flex
@@ -403,7 +448,7 @@ export default function OverallStatistics() {
                   }
                 >
                   {sport === "all"
-                    ? "All Activities"
+                    ? "All Sports"
                     : formatSport(sport)}
                 </Button>
               );
@@ -542,15 +587,14 @@ export default function OverallStatistics() {
                   />
 
                   <Heading size="md">
-                    No matching activities
+                    {favoritesOnly && favoriteCount === 0 ? "No favorite activities yet" : "No matching activities"}
                   </Heading>
 
                   <Text
                     color={colors.muted}
                     fontSize="sm"
                   >
-                    Try a different search or
-                    sport filter.
+                    {favoritesOnly && favoriteCount === 0 ? "Star an activity to save it to your favorites." : "Try a different search or sport filter."}
                   </Text>
 
                   <Button
@@ -612,22 +656,10 @@ export default function OverallStatistics() {
                   ];
 
                   return (
-                    <Link
-                      key={workout.id}
-                      to={`/workouts/${workout.id}`}
-                      style={{
-                        display: "block",
-                      }}
-                    >
-                      <Box
-                        {...cardStyle}
-                        p={{ base: 4, md: 5 }}
-                        transition="all 0.2s"
-                        _hover={{
-                          bg: colors.surfaceHover,
-                          borderColor: colors.orange,
-                        }}
-                      >
+                    <Box key={workout.id} {...cardStyle} p={{ base: 4, md: 5 }}
+                      position="relative" transition="all 0.2s"
+                      _hover={{ bg: colors.surfaceHover, borderColor: colors.orange }}>
+                      <Link to={`/workouts/${workout.id}`} style={{ display: "block" }}>
                         <HStack
                           gap={3}
                           align="center"
@@ -681,6 +713,7 @@ export default function OverallStatistics() {
                             </Text>
                           </Box>
 
+                          <Box w="36px" flexShrink={0} />
                           <ChevronRight
                             size={18}
                             color={colors.muted}
@@ -718,8 +751,18 @@ export default function OverallStatistics() {
                             </Box>
                           ))}
                         </SimpleGrid>
-                      </Box>
-                    </Link>
+                      </Link>
+                      <Button type="button" size="sm" variant="ghost"
+                        position="absolute" top={{ base: 5, md: 6 }} right={{ base: 10, md: 11 }}
+                        color={workout.is_favorite ? "#FBBF24" : colors.muted}
+                        aria-label={workout.is_favorite ? "Remove from favorites" : "Add to favorites"}
+                        aria-pressed={workout.is_favorite}
+                        disabled={savingId !== null || refreshing}
+                        onClick={() => void toggleFavorite(workout)}>
+                        {savingId === workout.id ? <Spinner size="xs" /> :
+                          <Star size={20} fill={workout.is_favorite ? "currentColor" : "none"} />}
+                      </Button>
+                    </Box>
                   );
                 })}
               </Stack>

@@ -22,3 +22,9 @@ backend/uploads/
 
 # macOS
 .DS_Store
+
+backups/
+*.dump
+.env
+.env.*
+!.env.example

@@ -145,6 +145,34 @@ def update_injury(
 
     return injury
 
+@router.delete("/{injury_id}")
+def delete_injury(
+    injury_id: UUID,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    injury = get_owned_injury(
+        injury_id,
+        UUID(str(current_user["id"])),
+        db,
+    )
+
+    try:
+        db.delete(injury)
+        db.commit()
+
+    except Exception:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to delete injury",
+        )
+
+    return {
+        "message": "Injury deleted successfully",
+        "injury_id": str(injury_id),
+    }
 
 @router.post(
     "/{injury_id}/updates",

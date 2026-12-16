@@ -18,7 +18,6 @@ class AthleteProfileUpdate(BaseModel):
 
     distance_unit: Literal["mi", "km"] | None = None
 
-
     @model_validator(mode="after")
     def validate_profile(self):
         if not self.model_fields_set:
@@ -33,6 +32,32 @@ class AthleteProfileUpdate(BaseModel):
         ):
             raise ValueError(
                 "Resting heart rate must be below maximum heart rate"
+            )
+
+        return self
+
+
+class WorkoutUpdate(BaseModel):
+    description: str | None = Field(
+        default=None,
+        max_length=5000
+    )
+
+    is_favorite: bool | None = None
+
+    @model_validator(mode="after")
+    def validate_workout_update(self):
+        if not self.model_fields_set:
+            raise ValueError(
+                "Provide at least one field to update"
+            )
+
+        if (
+            "is_favorite" in self.model_fields_set
+            and self.is_favorite is None
+        ):
+            raise ValueError(
+                "Favorite status must be true or false"
             )
 
         return self
